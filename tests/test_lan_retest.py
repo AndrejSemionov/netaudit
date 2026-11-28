@@ -528,3 +528,59 @@ def test_retest_cli_without_audits(isolated_db, capsys):
 def test_retest_cli_parser():
     args = netaudit.build_parser().parse_args(['lan-retest', '--client', CLIENT, '--json'])
     assert (args.client, args.json) == (CLIENT, True) and args.func is netaudit.cmd_lan_retest
+
+
+# ---------------------------------------------------------------------------
+# review PR C, pass 1
+# ---------------------------------------------------------------------------
+
+FIXED_SMB = (FTP, TELNET, SAMBA, REDIS)
+
+
+def _without_probe(result: dict) -> dict:
+    out = copy.deepcopy(result)
+    for d in out['devices']:
+        d.pop('probe', None)
+    return out
+
+
+def test_a_report_without_probe_detail_never_reads_as_fixed_here():
+    """C1: the service answers again from here, SMBv1 gone - but the report
+    has no probe detail (an older report): not verified, never fixed."""
+    now = _without_probe(local(legacy(*FIXED_SMB, hostscripts=SMB_V2_ONLY + SIGNING_OPTIONAL)))
+    item = row(compare(local(LEGACY), now), subject_id('NET-SMB-001', OWN_PC))
+    assert item['state'] == 'not_verified' and item['reason'] == 'old_report'
+    assert item['software'] == 'unknown'
+
+
+def test_a_report_without_probe_detail_from_elsewhere_never_reads_as_fixed():
+    """C1 through the other entry: a later audit from another place without
+    probe detail proves nothing about the software."""
+    elsewhere = _without_probe(_moved(local(legacy(*FIXED_SMB, hostscripts=SMB_V2_ONLY + SIGNING_OPTIONAL)),
+                                      address='192.168.88.11'))
+    out = compare(local(LEGACY), local(legacy(FTP, TELNET, REDIS)), ('2026-11-28 11:00:00', elsewhere))
+    item = row(out, subject_id('NET-SMB-001', OWN_PC))
+    assert item['state'] == 'not_reachable_from_here' and item['software'] == 'unknown'
+    assert item['software_seen'] is None
+
+
+MAC_A, MAC_B = '00:11:22:33:44:55', '00:11:22:33:44:66'
+SMB_V1_ONLY = script('smb-protocols', '\n  dialects: \n    NT LM 0.12 (SMBv1) [dangerous, but default]\n',
+                     '<table key="dialects"><elem>NT LM 0.12 (SMBv1) [dangerous, but default]</elem></table>') \
+    + SIGNING_OPTIONAL
+
+
+@pytest.mark.parametrize('seen_mac, software', [(MAC_A, 'fixed'), (MAC_B, 'unknown')])
+def test_the_software_is_fixed_only_on_the_same_device(seen_mac, software):
+    """C2: the place elsewhere sees .20 again with SMBv1 gone. With the
+    original device's MAC that is the repair; with another MAC it is
+    another device and proves nothing about the original."""
+    before = local(legacy(*FIXED_SMB, hostscripts=SMB_V1_ONLY, mac=MAC_A))
+    now = local(legacy(FTP, TELNET, REDIS, mac=MAC_A))
+    elsewhere = _moved(local(legacy(*FIXED_SMB, hostscripts=SMB_V2_ONLY + SIGNING_OPTIONAL, mac=seen_mac)),
+                       address='192.168.88.11')
+    out = compare(before, now, ('2026-11-28 11:00:00', elsewhere))
+    item = row(out, subject_id('NET-SMB-001', OWN_PC))
+    assert item['state'] == 'not_reachable_from_here' and item['software'] == software
+    assert (item['software_seen'] is not None) is (software == 'fixed')
+
