@@ -7,13 +7,15 @@
   and one flat network (`NET-SEG-002`) now come with a guide built from
   what was seen. It says where the change belongs (the router between the
   two networks, or the device itself in this segment), which access must
-  keep working (the access rules' allow lines go before the block, and a
+  keep working (the access rules' allow lines go before the block - only
+  what the rules really allow there, after their precedence - and a
   warning when no rule allows anyone there), and how to check and undo it.
   Exact lines only for an identified platform: RouterOS on a router
   identified as MikroTik (added at the end of the forward chain, a backup
   and Safe Mode first), a Windows Firewall rule on a device whose answers
   say Windows (allowed addresses left out of the block); otherwise a
-  checklist. Every line of one fix carries its own tag
+  checklist that says why (also when the rules split the path too finely
+  for safe lines). Every line of one fix carries its own tag
   (`netaudit-fix-…`), and undo removes exactly those lines. In the tab the
   lines can be copied; NetAudit never runs them.
 - Network audit, access rules: per client, the owner says from where (a
