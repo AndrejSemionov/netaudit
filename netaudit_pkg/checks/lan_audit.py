@@ -26,7 +26,7 @@ import re
 import threading
 from datetime import UTC, date, datetime
 
-from .. import lan, lan_policy, lan_vulns, laravel_data, webprobe
+from .. import lan, lan_guidance, lan_policy, lan_vulns, laravel_data, webprobe
 from ..findings import finding as _finding
 from ..findings import subject_id
 from ..registry import register
@@ -949,7 +949,7 @@ def build_result(*, client: str, vantage: dict, scanned: str, note: str | None, 
                  vendors: dict, neighbour_error: str | None = None, subnet_search: dict | None = None,
                  remote_discovery: dict | None = None, labels: dict | None = None,
                  dcs: dict | None = None, vulns=None, policy: dict | None = None,
-                 extra: dict | None = None) -> dict:
+                 extra: dict | None = None, run_at: str | None = None) -> dict:
     net = ipaddress.ip_network(scanned)
     found = (subnet_search or {}).get('found', [])
     nets = [net] + [ipaddress.ip_network(f['cidr']) for f in found]
@@ -1168,6 +1168,10 @@ def build_result(*, client: str, vantage: dict, scanned: str, note: str | None, 
                       for p in sorted(d.pop('_ports'), key=lambda p: p['port'])]
         for key in ('_hostscripts', '_scanned', '_timedout', '_closed', '_filtered'):
             d.pop(key)
+    # manual guidance from each observation (docs/research/network_access_policy.md §5): text only
+    lan_guidance.attach(findings, client=client, vantage=vantage, router=router, devices=devices, segments=segments,
+                        rules=(policy or {}).get('rules') or [],
+                        run_at=run_at or datetime.now(UTC).isoformat(timespec='seconds'))
 
     next_steps = []
     if router and router['vendor'] == 'MikroTik':
@@ -1329,4 +1333,5 @@ def check_lan_audit(client: str = '', authorization: str = 'no', level2: str = '
                         neighbours=neighbours, ports=ports, broadcast=broadcast, heard=heard, level2=level2_on,
                         support=_support, vendors=lan.load_vendors(), neighbour_error=neighbour_error,
                         subnet_search=subnet_search, remote_discovery=remote, labels=_labels(client), dcs=dcs,
-                        vulns=_vulns if vuln_lookup == 'yes' else None, policy=policy, extra=extra)
+                        vulns=_vulns if vuln_lookup == 'yes' else None, policy=policy, extra=extra,
+                        run_at=datetime.now(UTC).isoformat(timespec='seconds'))

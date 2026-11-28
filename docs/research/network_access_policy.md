@@ -434,12 +434,59 @@ from the observation itself, not from a static string. It has nine parts:
 9. **What it does not fix**: a vulnerable service stays vulnerable. A block
    reduces who can reach it; updating it is a separate finding.
 
+**As built in PR B (`netaudit_pkg/lan_guidance.py`):**
+
+- **RouterOS lines are appended at the end of the forward chain**: the
+  accept lines for the access to keep, then the drop. They never use
+  `place-before`.
+  - Sources disagree on `place-before=0`. MikroTik forum reports say it
+    fails without a prior `print` or on an empty chain ("no such item"),
+    while some guides use it as is. The official manual only says rules
+    are taken top to bottom. ([forum: place-before error][1];
+    [forum: RouterOS 7.5][2]; [MikroTik manual: Filter][3])
+  - Appending never overrides an earlier explicit accept. The guide says
+    to check the order (`print where chain=forward`) and to move the lines
+    up if a rule above them already accepts this traffic. The retest shows
+    whether the block took effect.
+- **Windows:** one inbound block rule named by the tag. The addresses still
+  allowed are cut out of `-RemoteAddress`, because a Windows block rule
+  wins over an allow rule.
+- **Positive identification:**
+  - a router is MikroTik by its vendor;
+  - a device is Windows only by nmap's product names ("Microsoft Windows
+    …", "Microsoft Terminal Services"), never by an open port number alone
+    (xrdp on 3389 is not Windows).
+- **The tag** is SHA-256 over (client, finding id, vantage address, run
+  time) and is used whole as the comment / display name. Undo matches it
+  with `=` only.
+- **`keep_unknown`:** when no allow rule names the destination at all, the
+  guide asks who still needs it before the block.
+- **What is kept follows the rules' precedence** (review PR B, B1): an
+  allow is kept, narrowed to the part of the drop it covers, only when it
+  decides all of that part (`lan_policy.evaluate_region`). Overridden there
+  by a more specific forbid, it is not kept. Overridden in only part of it,
+  or with the rules disagreeing there, no exact lines are given
+  (`reason`: `rules_split` or `conflict`) - a checklist instead. A Windows
+  block with no address left is never given either.
+- **Why there are no lines** is always said (`reason`: `unidentified`,
+  `rules_split`, `conflict`).
+- **English text and the tab:** the backend also writes the guide as
+  English lines (`guidance.text`, for the CLI's JSON report and AI
+  analysis); the tab renders it from the structured fields in RU/EN.
+
+[1]: https://forum.mikrotik.com/t/move-firewall-rules/93866
+[2]: https://forum.mikrotik.com/t/zerotier-on-routeros-7-5/161519
+[3]: https://help.mikrotik.com/docs/spaces/ROS/pages/48660608/Filter
+
 In the backend the guidance is built as structured data (`guidance: {where,
 steps[], keep[], verify[], undo[], platform}`) with RU/EN keys and
 parameters. The Web renders it escaped, and the CLI prints it as text.
 
 The existing static `lan.fix.NET-SEG-001` loses its hard-coded MikroTik
 command whenever the router is not identified as MikroTik.
+As built (review PR B, B2): the static text names no device command at all,
+for any router and in old saved reports too; it points to the guide, which
+gives exact lines only for an identified MikroTik.
 
 ---
 

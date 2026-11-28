@@ -149,3 +149,16 @@ def test_a_rule_port_outside_the_list_is_probed_on_the_stand(ruled):
     probe = device(ruled, BUH)['probe']
     assert probe['complete'] is True and 9999 in probe['ports'] and 9999 in probe['closed']
     assert f'NET-POL-001:{SCANNER}:{BUH}:9999' not in ids(ruled)
+
+
+def test_the_violation_on_the_stand_comes_with_routeros_lines(ruled):
+    """PR B (docs/research/network_access_policy.md §5): the stand's gateway
+    is identified as MikroTik by its banners, so the guide gives exact lines;
+    the allowed admin path (tcp/6379) is a rule for this destination."""
+    f = next(x for x in ruled['findings'] if x.get('id') == f'NET-POL-001:{SCANNER}:{BUH}:445')
+    guide = f['guidance']
+    assert guide['where'] == 'router' and guide['platform'] == 'routeros' and guide['router'] == GW
+    assert guide['commands'][-1] == (f'/ip firewall filter add chain=forward src-address={SEG_A} dst-address={BUH} '
+                                     f'protocol=tcp dst-port=445 action=drop comment="{guide["tag"]}"')
+    assert guide['keep_unknown'] is False
+    assert guide['undo'][-1] == f'/ip firewall filter remove [find where comment="{guide["tag"]}"]'

@@ -143,6 +143,9 @@
   .lan-check { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0 2px; cursor: pointer; }
   .lan-check input { margin-top: 4px; }
   .lan-rules-set { border: 0; padding: 0; margin: 0; min-width: 0; }
+  .lan-guide { margin-top: 8px; }
+  .lan-guide summary { cursor: pointer; font-weight: 600; }
+  .lan-guide-part { margin: 8px 0; }
   .lan-map { width: 100%; height: auto; display: block; }
   .lan-box { fill: var(--panel-2); stroke: var(--border); stroke-width: 2; }
   .lan-segment { fill: none; stroke: var(--accent-dim); stroke-width: 2; stroke-dasharray: 6 4; }
@@ -2161,7 +2164,51 @@ function lanFindingHtml(f) {
   return `<div class="wp-finding"><span class="pill ${pillClass}">${t('wp.sev.' + f.severity)}</span> <b>${title}</b>
     ${f.device ? ` <span class="timing">${f.device}</span>` : ''}
     ${f.detail ? `<div class="timing">${f.detail}</div>` : ''}
-    ${fix ? `<div>${t('wp.fix')}: ${fix}</div>` : ''}</div>`;
+    ${fix ? `<div>${t('wp.fix')}: ${fix}</div>` : ''}
+    ${f.guidance ? lanGuideHtml(f.guidance) : ''}</div>`;
+}
+
+// a finding's manual guide (docs/research/network_access_policy.md §5): where to change it,
+// what to keep, lines to copy for an identified platform only, verify and undo by its tag.
+// Copying is the only action - NetAudit runs nothing.
+function lanGuideHtml(g) {
+  if (!g || typeof g !== 'object') return '';
+  const block = (title, lines) => (Array.isArray(lines) && lines.length
+    ? `<div class="lan-guide-part"><b>${title}</b><pre>${lines.join('\n')}</pre>`
+      + `<button type="button" onclick="lanCopy(this)">${t('lan.guide.copy')}</button></div>` : '');
+  const ports = Array.isArray(g.ports) ? g.ports.join(', ') : '';
+  const where = g.where === 'design' ? t('lan.guide.where.design')
+    : g.where === 'host' ? `${t('lan.guide.where.host')} ${g.destination || ''}`
+    : `${t('lan.guide.where.router')} ${g.router || '?'}${g.platform === 'routeros' ? ' (MikroTik)' : ''}`;
+  const keep = Array.isArray(g.keep) && g.keep.length
+    ? `<div>${t('lan.guide.keep')}: ${g.keep.map(k => `${k.source} → ${k.destination} ${k.service}`
+      + `${k.rule ? ` (${k.rule}${k.note ? ': ' + k.note : ''})` : ''}`).join('; ')}</div>` : '';
+  const unknown = g.keep_unknown ? `<div><span class="pill warn">${t('lan.guide.keep_unknown')}</span></div>` : '';
+  let steps;
+  if (Array.isArray(g.commands) && g.commands.length) {
+    const note = g.platform === 'routeros' ? `${t('lan.guide.safe_mode')} ${t('lan.guide.order')}` : t('lan.guide.windows');
+    steps = `<p class="timing">${note}</p>` + block(t('lan.guide.backup'), g.backup) + block(t('lan.guide.commands'), g.commands)
+      + block(t('lan.guide.verify'), g.verify) + block(t('lan.guide.undo'), g.undo);
+  } else if (g.where === 'design') {
+    steps = `<p>${t('lan.guide.plan')}</p>`;
+  } else {
+    steps = `<p>${t('lan.guide.reason.' + (g.reason || 'unidentified'))} ${t('lan.guide.checklist')} TCP ${ports}: ${g.source === 'any' ? t('lan.rules.any') : g.source} → ${g.destination || ''}</p>`;
+  }
+  const full = Array.isArray(g.text) && g.text.length
+    ? `<details><summary class="timing">${t('lan.guide.full')}</summary><ul>${g.text.map(x => `<li class="timing">${x}</li>`).join('')}</ul></details>` : '';
+  return `<details class="lan-guide"><summary>${t('lan.guide.title')}</summary>
+    <p class="timing">${t('lan.guide.manual')}</p>
+    <div>${where}</div>${keep}${unknown}${steps}
+    <p class="timing">${t('lan.guide.retest')}</p>
+    <p class="timing">${t('lan.guide.not_fixed')}</p>
+    ${g.tag ? `<p class="timing">${t('lan.guide.tag')} ${g.tag}</p>` : ''}${full}</details>`;
+}
+
+// copies the lines next to the button; the page only reads them
+function lanCopy(button) {
+  const pre = button.previousElementSibling;
+  if (!pre || !navigator.clipboard) return;
+  navigator.clipboard.writeText(pre.textContent).then(() => { button.textContent = t('lan.guide.copied'); });
 }
 
 function lanDeviceName(d) {
