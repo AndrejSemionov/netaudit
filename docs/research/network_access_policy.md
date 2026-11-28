@@ -599,6 +599,58 @@ unrelated edit does not invalidate the whole comparison. `NET-SEG-001` rows
 depend on the policy too (§3.4), so they are judged the same way. Device
 findings (`NET-SMB-001`, `NET-VULN-*`…) do not depend on the policy.
 
+### 6.7 As built in PR C (`netaudit_pkg/lan_retest.py`)
+
+- **Places.** One comparison per vantage subnet, the place of the newest
+  audit first. Within a place the newest audit is compared with the latest
+  earlier audit that is comparable (§6.1): an audit at another level in
+  between is skipped, not compared. With none, the place says why (the
+  reason of the latest earlier audit from that subnet), or `no_previous`.
+  Audits that did not start are left out.
+- **Context audits** are the client's audits from another vantage address
+  where the device had an open port. The 30-minute bracket uses the
+  reports' own timestamps (the start of each run).
+- **Proof per (device, port)** from the new audit's `probe`: `refused`
+  (the port sent a reset) or `other_port_open` (silent, while another port
+  of the device answered). Otherwise the reason: `no_answer` (the device is
+  absent), `segment_not_scanned`, `old_report` (no `probe`),
+  `not_scanned` / `nmap_error` / `timeout` / `extra_failed` (from the new
+  `probe.why`), `port_not_probed`, `still_answers`, or `no_open_port` (a
+  reset on another port does not count). `no_answer` and `no_open_port`
+  carry the "probably blocked" context when there is a bracket.
+- **Rules.** The decision for (this place's address, device, port) under
+  each audit's own copy of the rules. An audit from before any rules is
+  `unknown`; rules that could not be read make the row `not_verified`
+  (`rules_unreadable`), never compared.
+- **`NET-SEG-001`** names the devices of the destination segment that
+  answered on the port in the audit where the finding is. It is closed
+  only when every one of them is proven, and `policy_changed` when the
+  rules now decide any of them.
+- **Device findings.** The ports come from the id (`NET-VNC-001`,
+  `NET-DB-*`, `NET-WEB-001`, `NET-TLS-001`, `NET-SSH-001`, `NET-VULN-*`),
+  from the service (SMB 139/445 as the device had them open, Telnet 23,
+  FTP 21, RDP 3389), or from the router service (`RTR-SVC-001`).
+  - Gone, and every port proven blocked from here:
+    `not_reachable_from_here`.
+  - Gone while the service answers again from here: `closed` and fixed on
+    the device, only with a complete probe, no gap on the device and, for a
+    known vulnerability, a lookup that ran in full; otherwise
+    `not_verified` (`incomplete_collection`).
+  - "Fixed on the device" also reads the newest later audit of the same
+    level from another place that saw the service: the finding still there
+    is "no", gone with a complete collection is "yes".
+- **Findings with no proof of closure in a retest** (`RTR-UPNP-001`,
+  `RTR-VER-001`, `RTR-VULN-001`, `NET-NAME-001`, `NET-SEG-002`): gone is
+  `not_verified` (`no_proof`).
+- **E2E on the stand:** two more audit runs with the rules. After SMB to
+  the accounting server is dropped on the stand's gateway, the violation is
+  `closed` (Redis answered in the same run) and SMBv1 is
+  `not_reachable_from_here`. After everything to the server is dropped, its
+  findings are `not_verified` (`no_answer`). The bracket runs from segment B
+  and the server switched off during a run are not on the stand: each run
+  adds about six minutes, the bracket is covered by unit tests (§11 #20–21),
+  and a switched-off server is the same observation as the full drop.
+
 ---
 
 ## 7. Data model and migration (proposal)
