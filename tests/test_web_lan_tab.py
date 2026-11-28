@@ -258,3 +258,26 @@ def test_the_rules_editor_does_one_thing_at_a_time():
         assert 'finally' in body and 'const ticket = ++LAN_RULES_TICKET;' in body, name
         assert 'if (ticket !== LAN_RULES_TICKET) return;' in body, name
     assert 'id="lanRulesSet"' in functions['renderLanRules']
+
+
+def test_findings_show_the_manual_guide():
+    """Access policy PR B (docs/research/network_access_policy.md §5): a
+    finding's guide - where to change it, what to keep, the lines to copy
+    (only for an identified platform), how to verify and undo. Copying is
+    the only action; nothing is run."""
+    keys = ['lan.guide.title', 'lan.guide.manual', 'lan.guide.where.router', 'lan.guide.where.host',
+            'lan.guide.where.design', 'lan.guide.keep', 'lan.guide.keep_unknown', 'lan.guide.backup',
+            'lan.guide.safe_mode', 'lan.guide.commands', 'lan.guide.order', 'lan.guide.checklist',
+            'lan.guide.verify', 'lan.guide.undo', 'lan.guide.not_fixed', 'lan.guide.copy', 'lan.guide.tag']
+    for lang in ('ru', 'en'):
+        block = _lang_block(lang)
+        for key in keys:
+            assert f"'{key}':" in block, (lang, key)
+    functions = _functions(_script())
+    assert 'f.guidance' in functions['lanFindingHtml'] and 'lanGuideHtml(' in functions['lanFindingHtml']
+    guide = functions['lanGuideHtml']
+    assert '<pre' in guide and 'onclick="lanCopy(this)"' in guide
+    for part in ('g.commands', 'g.undo', 'g.verify', 'g.keep', 'g.backup', 'g.text'):
+        assert part in guide, part
+    copy = functions['lanCopy']
+    assert 'navigator.clipboard.writeText' in copy and 'textContent' in copy and 'innerHTML' not in copy
