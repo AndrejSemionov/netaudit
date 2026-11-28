@@ -461,6 +461,15 @@ from the observation itself, not from a static string. It has nine parts:
   with `=` only.
 - **`keep_unknown`:** when no allow rule names the destination at all, the
   guide asks who still needs it before the block.
+- **What is kept follows the rules' precedence** (review PR B, B1): an
+  allow is kept, narrowed to the part of the drop it covers, only when it
+  decides all of that part (`lan_policy.evaluate_region`). Overridden there
+  by a more specific forbid, it is not kept. Overridden in only part of it,
+  or with the rules disagreeing there, no exact lines are given
+  (`reason`: `rules_split` or `conflict`) - a checklist instead. A Windows
+  block with no address left is never given either.
+- **Why there are no lines** is always said (`reason`: `unidentified`,
+  `rules_split`, `conflict`).
 - **English text and the tab:** the backend also writes the guide as
   English lines (`guidance.text`, for the CLI's JSON report and AI
   analysis); the tab renders it from the structured fields in RU/EN.
@@ -475,6 +484,9 @@ parameters. The Web renders it escaped, and the CLI prints it as text.
 
 The existing static `lan.fix.NET-SEG-001` loses its hard-coded MikroTik
 command whenever the router is not identified as MikroTik.
+As built (review PR B, B2): the static text names no device command at all,
+for any router and in old saved reports too; it points to the guide, which
+gives exact lines only for an identified MikroTik.
 
 ---
 

@@ -2199,7 +2199,7 @@ function lanGuideHtml(g) {
   } else if (g.where === 'design') {
     steps = `<p>${t('lan.guide.plan')}</p>`;
   } else {
-    steps = `<p>${t('lan.guide.checklist')} TCP ${ports}: ${g.source === 'any' ? t('lan.rules.any') : g.source} → ${g.destination || ''}</p>`;
+    steps = `<p>${t('lan.guide.reason.' + (g.reason || 'unidentified'))} ${t('lan.guide.checklist')} TCP ${ports}: ${g.source === 'any' ? t('lan.rules.any') : g.source} → ${g.destination || ''}</p>`;
   }
   const full = Array.isArray(g.text) && g.text.length
     ? `<details><summary class="timing">${t('lan.guide.full')}</summary><ul>${g.text.map(x => `<li class="timing">${x}</li>`).join('')}</ul></details>` : '';

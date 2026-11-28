@@ -181,6 +181,30 @@ def evaluate(rules: list[dict], source: str, destination: str, number: int) -> d
             'rules': [r.get('id', '') for r in top]}
 
 
+def _overlap(a: str, b: str) -> bool:
+    return a == 'any' or b == 'any' or _net(a).overlaps(_net(b))
+
+
+def evaluate_region(rules: list[dict], source: str, destination: str, number: int) -> str | None:
+    """The decision (allow, forbid, conflict, unknown) that holds for every
+    address pair of `source` x `destination` (subnets, addresses or any) on
+    port `number`, or None when it differs inside: a rule within the region,
+    at least as specific as the best rule covering all of it, decides
+    otherwise there (§3.3; review PR B, B1)."""
+    on_port = [r for r in rules if (_ports(r['service']) is None or number in _ports(r['service']))]
+    covering = [r for r in on_port if _within(source, r['source']) and _within(destination, r['destination'])]
+    best, base = None, 'unknown'
+    if covering:
+        best = max(specificity(r) for r in covering)
+        top = {r['decision'] for r in covering if specificity(r) == best}
+        base = top.pop() if len(top) == 1 else 'conflict'
+    for r in on_port:
+        if (r not in covering and _overlap(r['source'], source) and _overlap(r['destination'], destination)
+                and (best is None or specificity(r) >= best) and r['decision'] != base):
+            return None
+    return base
+
+
 def destination_contains(rule: dict, ip: str) -> bool:
     return rule['destination'] == 'any' or ipaddress.ip_address(ip) in _net(rule['destination'])
 

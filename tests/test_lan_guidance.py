@@ -203,3 +203,75 @@ def test_an_allowed_or_unknown_path_has_no_guide():
     res = build2(policy=policy(FORBID_GUESTS, ALLOW_ADMIN), run_at=RUN_AT)
     assert not [f for f in res['findings'] if f.get('guidance') and f['id'].startswith('NET-POL-001')
                 and f['id'].endswith(':445')]
+
+
+# ---------------------------------------------------------------------------
+# review PR B, pass 1
+# ---------------------------------------------------------------------------
+
+def test_an_allow_a_narrower_forbid_overrides_is_not_kept():
+    """B1: r1 lets this segment into accounting, r2 forbids RDP to one PC.
+    r2 decides the path - an accept line from r1 would keep exactly the
+    access r2 forbids."""
+    res = build2(policy=policy(R('r1', OWN, BUH, 'any', 'allow'), R('r2', OWN, '192.168.30.5', 'RDP', 'forbid')),
+                 run_at=RUN_AT)
+    guide = g(res, pol(3389))
+    assert guide['platform'] == 'routeros' and guide['keep'] == [] and guide['reason'] is None
+    assert len(guide['commands']) == 1 and 'action=drop' in guide['commands'][0]
+    assert not [c for c in guide['commands'] if 'action=accept' in c]
+
+
+def test_on_windows_an_overridden_allow_leaves_the_block_whole():
+    """B1 on Windows: the overridden allow must not cut its source out of
+    the block (that left -RemoteAddress empty)."""
+    res = _with_windows(R('r1', OWN, OWN, 'any', 'allow'), R('r2', OWN, '192.168.88.21', 'RDP', 'forbid'))
+    guide = g(res, WIN_LOCAL)
+    assert guide['keep'] == [] and guide['platform'] == 'windows'
+    assert guide['commands'] == [(f'New-NetFirewallRule -DisplayName "{guide["tag"]}" -Direction Inbound -Protocol TCP '
+                                  '-LocalPort 3389 -RemoteAddress 192.168.88.0/24 -Action Block')]
+
+
+SPLIT = (FORBID_GUESTS, R('r2', '192.168.88.128/25', BUH, 'RDP', 'allow', 'upper half'))
+
+
+def test_rules_that_split_the_kept_access_give_no_exact_lines():
+    """B1: the allow keeps 192.168.88.128/25, but r3 forbids one address of
+    it - accept and drop lines would get that wrong, so a checklist."""
+    res = build2(policy=policy(*SPLIT, R('r3', '192.168.88.200', '192.168.30.5', 'RDP', 'forbid')), run_at=RUN_AT)
+    guide = g(res, pol(3389))
+    assert guide['platform'] == 'routeros' and guide['reason'] == 'rules_split'
+    assert guide['commands'] == [] and guide['backup'] == [] and guide['verify'] == [] and guide['undo'] == []
+    assert any('No exact lines' in line for line in guide['text'])
+
+
+def test_rules_that_disagree_inside_the_path_give_no_exact_lines():
+    res = build2(policy=policy(*SPLIT, R('r3', '192.168.88.128/25', BUH, 'RDP', 'forbid')), run_at=RUN_AT)
+    guide = g(res, pol(3389))
+    assert guide['reason'] == 'conflict' and guide['commands'] == []
+
+
+def test_an_exception_that_holds_on_its_whole_range_is_kept():
+    """The control: nothing overrides r2 inside its range - kept as an
+    accept line before the drop."""
+    guide = g(build2(policy=policy(*SPLIT), run_at=RUN_AT), pol(3389))
+    assert [k['rule'] for k in guide['keep']] == ['r2'] and guide['reason'] is None
+    assert guide['commands'][0] == ('/ip firewall filter add chain=forward src-address=192.168.88.128/25 '
+                                    f'dst-address=192.168.30.5 protocol=tcp dst-port=3389 action=accept '
+                                    f'comment="{guide["tag"]}"')
+
+
+def test_a_windows_block_with_no_address_left_is_never_given():
+    """Never `-RemoteAddress  -Action Block`: when the kept access covers
+    the whole source, no command."""
+    keep = [{'rule': 'r2', 'source': OWN, 'destination': '192.168.88.21', 'service': 'RDP', 'note': ''}]
+    assert lan_guidance._commands('windows', OWN, '192.168.88.21', 3389, keep, 'netaudit-fix-0123456789') is None
+
+
+def test_an_unidentified_platform_says_why_there_are_no_lines():
+    unknown_gw = host('192.168.88.1', port(80, 'http', product='lighttpd'))
+    res = build2(policy=policy(FORBID_GUESTS), run_at=RUN_AT,
+                 vantage={**VANTAGE, 'gateway_mac': '00:00:00:11:22:33'},
+                 ports=lan.parse_nmap_xml(nmap_xml(unknown_gw, BUH_PC, BUH_GW)),
+                 broadcast=lan.parse_nmap_xml(nmap_xml()),
+                 neighbours={'192.168.88.1': {'mac': '00:00:00:11:22:33', 'state': 'REACHABLE'}})
+    assert g(res, pol(80))['reason'] == 'unidentified'

@@ -62,18 +62,33 @@ def _within(inner: str, outer: str) -> bool:
     return outer == 'any' or (inner != 'any' and _net(inner).subnet_of(_net(outer)))
 
 
-def _keep(rules: list[dict], source: str, destination: str, number: int) -> list[dict]:
-    """The allow rules a drop of `source` -> `destination` port `number`
-    would hit: they must keep working."""
-    out = []
+def _keep(rules: list[dict], source: str, destination: str, number: int) -> tuple[list[dict], str | None]:
+    """(the access the rules allow inside a drop of `source` -> `destination`
+    port `number`, which must keep working; why no exact lines can be given,
+    or None).
+
+    Only what the rules' precedence really allows (review PR B, B1): an
+    allow is kept for the part of the drop it covers only when it decides
+    all of that part. Overridden there by a more specific forbid, it is not
+    kept; overridden in only part of it, or the rules disagree there, the
+    lines would get it wrong - no exact lines ('rules_split', 'conflict')."""
+    out: list[dict] = []
     for r in rules:
         ports = lan_policy.rule_ports(r)
-        if (r['decision'] == 'allow' and _overlaps(r['source'], source) and _overlaps(r['destination'], destination)
-                and (ports is None or number in ports)):
-            out.append({'rule': r.get('id'), 'source': r['source'],
-                        'destination': r['destination'] if _within(r['destination'], destination) else destination,
-                        'service': r['service'], 'note': r.get('note', '')})
-    return out
+        if not (r['decision'] == 'allow' and _overlaps(r['source'], source)
+                and _overlaps(r['destination'], destination) and (ports is None or number in ports)):
+            continue
+        src = r['source'] if _within(r['source'], source) else source
+        dst = r['destination'] if _within(r['destination'], destination) else destination
+        decision = lan_policy.evaluate_region(rules, src, dst, number)
+        if decision is None:
+            return [], 'rules_split'
+        if decision == 'conflict':
+            return [], 'conflict'
+        if decision == 'allow' and not [k for k in out if (k['source'], k['destination']) == (src, dst)]:
+            out.append({'rule': r.get('id'), 'source': src, 'destination': dst, 'service': r['service'],
+                        'note': r.get('note', '')})
+    return out, None
 
 
 def _routeros_line(source: str, destination: str, number: int, action: str, tag: str) -> str:
@@ -102,7 +117,9 @@ def _without(base: str, holes: list[str]) -> list[str]:
 
 
 def _commands(platform: str | None, source: str, destination: str, number: int, keep: list[dict],
-              tag: str) -> dict:
+              tag: str) -> dict | None:
+    """The exact lines for an identified platform; None when no safe line
+    can be given (a Windows block with no address left)."""
     if platform == 'routeros':
         lines = [_routeros_line(k['source'], k['destination'], number, 'accept', tag) for k in keep]
         lines.append(_routeros_line(source, destination, number, 'drop', tag))
@@ -112,13 +129,23 @@ def _commands(platform: str | None, source: str, destination: str, number: int, 
                 'undo': [shown, f'/ip firewall filter remove [find where comment="{tag}"]']}
     if platform == 'windows':
         blocked = _without(source, [k['source'] for k in keep])
+        if not blocked:
+            return None                                 # never `-RemoteAddress  -Action Block`
         remote = 'Any' if source == 'any' and not keep else ','.join(blocked)
         shown = f'Get-NetFirewallRule -DisplayName "{tag}"'
         return {'commands': [(f'New-NetFirewallRule -DisplayName "{tag}" -Direction Inbound -Protocol TCP '
                               f'-LocalPort {number} -RemoteAddress {remote} -Action Block')],
                 'backup': [WINDOWS_BACKUP], 'verify': [shown],
                 'undo': [shown, f'Remove-NetFirewallRule -DisplayName "{tag}"']}
-    return {'commands': [], 'backup': [], 'verify': [], 'undo': []}
+    return None
+
+
+_NO_LINES = {
+    'unidentified': 'No exact lines: the device was not identified.',
+    'rules_split': ('No exact lines: other access rules split this path - part of the access to keep is forbidden '
+                    'again, or the reverse - and lines for that are easy to get wrong.'),
+    'conflict': 'No exact lines: the access rules disagree for part of this path - settle them first.',
+}
 
 
 def _path_text(guide: dict, service: str, wireless: bool) -> list[str]:
@@ -142,20 +169,20 @@ def _path_text(guide: dict, service: str, wireless: bool) -> list[str]:
     if guide['keep_unknown']:
         text.append(f'Who still needs {dst}? No access rule allows anyone there: add those who need it as '
                     'allowed rules first, or they lose access too.')
-    if guide['platform'] == 'routeros':
+    if guide['platform'] == 'routeros' and guide['commands']:
         text += [('Before: save a copy (/export file=before-netaudit) and work in Safe Mode (Ctrl+X in the '
                   'terminal): if the session drops, the change is undone.'),
                  ('Run the lines in this order. They are added at the end of the forward chain, the allow lines '
                   'before the block; if a rule above them already accepts this traffic, move them above it '
                   '(the second check line shows the order).')]
-    elif guide['platform'] == 'windows':
+    elif guide['platform'] == 'windows' and guide['commands']:
         text += ['Before: save a copy of the firewall (netsh advfirewall export, line below).',
                  ('Run the line in PowerShell as administrator on that device. The addresses still allowed are '
                   'left out of the block, because on Windows a block rule wins over an allow rule.')]
     else:
-        text.append(f'Steps: on that device, block TCP {number} from {from_where} to {dst}, keep the paths above '
-                    'working, and save a copy of its settings first - its own manual says how. No exact lines: '
-                    'the device was not identified.')
+        text.append(f'Steps: on that device, block TCP {number} from {from_where} to {dst}, keep working what the '
+                    'access rules allow there, and save a copy of its settings first - its own manual says how. '
+                    + _NO_LINES[guide['reason']])
     text.append('Verify: run the audit again from this same place. For a block of the whole device, also run it '
                 'from an allowed place right before and right after: that shows "probably blocked", not proof.')
     text.append(f"Undo: remove exactly the lines tagged {guide['tag']} (the undo lines)." if guide['undo'] else
@@ -173,13 +200,18 @@ def _path(finding: dict, kind: str, *, source: str, destination: str, number: in
         platform = 'routeros' if router and router.get('vendor') == 'MikroTik' else None
     else:
         platform = 'windows' if device is not None and device.get('kind') != 'router' and is_windows(device) else None
-    keep = _keep(rules, source, destination, number)
+    keep, reason = _keep(rules, source, destination, number)
+    lines = None
+    if reason is None and platform is not None:
+        lines = _commands(platform, source, destination, number, keep, tag)
+        reason = None if lines is not None else 'rules_split'
     guide = {'tag': tag, 'kind': kind, 'where': where, 'platform': platform,
              'router': (router or {}).get('ip'), 'source': source, 'destination': destination,
              'ports': [number], 'rule': rule, 'keep': keep,
              'keep_unknown': not any(r['decision'] == 'allow' and _overlaps(r['destination'], destination)
-                                     for r in rules)}
-    guide.update(_commands(platform, source, destination, number, keep, tag))
+                                     for r in rules),
+             'reason': reason or (None if lines else 'unidentified')}
+    guide.update(lines or {'commands': [], 'backup': [], 'verify': [], 'undo': []})
     guide['text'] = _path_text(guide, _SERVICE_OF.get(number, f'TCP {number}'), wireless)
     return guide
 
@@ -187,6 +219,7 @@ def _path(finding: dict, kind: str, *, source: str, destination: str, number: in
 def _plan(own: str, router: dict | None, tag: str) -> dict:
     return {'tag': tag, 'kind': 'plan', 'where': 'design', 'platform': None, 'router': (router or {}).get('ip'),
             'source': own, 'destination': None, 'ports': [], 'rule': None, 'keep': [], 'keep_unknown': False,
+            'reason': None,
             'commands': [], 'backup': [], 'verify': [], 'undo': [],
             'text': [f'What: {own} is one flat network - workstations or servers share it with phones and printers.',
                      'Plan: split it into segments (VLANs or subnets): staff, accounting, servers, printers, guests.',
