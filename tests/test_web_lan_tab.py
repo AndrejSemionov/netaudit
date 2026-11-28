@@ -281,3 +281,20 @@ def test_findings_show_the_manual_guide():
         assert part in guide, part
     copy = functions['lanCopy']
     assert 'navigator.clipboard.writeText' in copy and 'textContent' in copy and 'innerHTML' not in copy
+
+
+def test_the_static_isolation_advice_names_no_device_command():
+    """Review PR B, B2: the fix text of NET-SEG-001 is shown for any router,
+    so it carries no RouterOS line - exact lines only come with the guide,
+    for an identified MikroTik (docs/research/network_access_policy.md §5)."""
+    for lang in ('ru', 'en'):
+        text = re.search(r"'lan\.fix\.NET-SEG-001': '([^']*)'", _lang_block(lang)).group(1)
+        assert '/ip ' not in text and 'firewall filter' not in text and 'chain=' not in text, lang
+
+
+def test_the_guide_says_why_it_has_no_exact_lines():
+    for lang in ('ru', 'en'):
+        block = _lang_block(lang)
+        for reason in ('unidentified', 'rules_split', 'conflict'):
+            assert f"'lan.guide.reason.{reason}':" in block, (lang, reason)
+    assert "t('lan.guide.reason.' + " in _functions(_script())['lanGuideHtml']
