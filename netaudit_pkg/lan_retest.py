@@ -308,22 +308,31 @@ def _device_ports(item: dict, dev: dict | None) -> list[int]:
 
 
 def _collected(result: dict, dev: dict, control: str) -> bool:
-    """The new audit saw everything the finding needs: no gap on the device,
-    a complete probe, and a vulnerability lookup that ran in full."""
+    """The audit saw everything the finding needs: a complete probe (a
+    report without probe detail is no evidence, review PR C C1), no gap on
+    the device, and a vulnerability lookup that ran in full."""
     probe = dev.get('probe')
-    if dev.get('gaps') or (isinstance(probe, dict) and not probe.get('complete')):
+    if not isinstance(probe, dict) or not probe.get('complete') or dev.get('gaps'):
         return False
     if control.startswith(('NET-VULN-', 'RTR-VULN-')):
         return any(c.get('item') == 'known_vulns' and c.get('status') == 'ok' for c in result.get('checked', []))
     return True
 
 
-def _software(item: dict, ports: list[int], audits: list[dict]) -> tuple[str, dict | None]:
+def _same_device(original: dict | None, seen: dict) -> bool:
+    """Not known to be another device: where both MACs are known they match
+    (§6.5; review PR C, C2). Beyond a router only the address is known."""
+    a, b = (original or {}).get('mac'), seen.get('mac')
+    return not (a and b and a.lower() != b.lower())
+
+
+def _software(item: dict, ports: list[int], audits: list[dict], original: dict | None) -> tuple[str, dict | None]:
     """'fixed' / 'not_fixed' / 'unknown' from the newest audit (of `audits`)
-    that saw the service answer on the device."""
+    that saw the service answer on the original device - another device at
+    the address proves nothing about it."""
     for a in sorted(audits, key=lambda x: x['when'], reverse=True):
         dev = _device(a['result'], item['device'])
-        if not dev or not set(ports) & set(_open(dev)):
+        if not dev or not set(ports) & set(_open(dev)) or not _same_device(original, dev):
             continue
         if any(f.get('id') == item['id'] for f in a['result'].get('findings', [])):
             return 'not_fixed', _summary(a)
@@ -350,10 +359,11 @@ def _device_item(item: dict, old: dict, new: dict, others: list[dict]) -> None:
         if _collected(new['result'], dev, item['control']):
             item.update(state='closed', software='fixed', software_seen=_summary(new))
         else:
-            item.update(state='not_verified', reason='incomplete_collection', software='unknown')
+            item.update(state='not_verified', software='unknown',
+                        reason='old_report' if not isinstance(dev.get('probe'), dict) else 'incomplete_collection')
         return
     later = [a for a in others if a['when'] > old['when'] and a['result'].get('level') == old['result'].get('level')]
-    item['software'], item['software_seen'] = _software(item, ports, later)
+    item['software'], item['software_seen'] = _software(item, ports, later, _device(old['result'], ip))
     _gone(item, [_proof(new, ip, n, others) for n in ports], 'not_reachable_from_here')
     if item['state'] == 'not_reachable_from_here':
         item['reachable'] = False

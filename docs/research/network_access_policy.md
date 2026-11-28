@@ -651,6 +651,12 @@ findings (`NET-SMB-001`, `NET-VULN-*`…) do not depend on the policy.
   - "Fixed on the device" also reads the newest later audit of the same
     level from another place that saw the service: the finding still there
     is "no", gone with a complete collection is "yes".
+  - Evidence for "fixed" needs a complete `probe`: a report without probe
+    detail is `not_verified` (`old_report`) here and no evidence from
+    another place (review PR C, C1).
+  - Only the original device counts: an observation from another place
+    with another MAC at the address is skipped (review PR C, C2). Beyond a
+    router the MAC is not seen, and the address alone identifies it.
 - **Findings with no proof of closure in a retest** (`RTR-UPNP-001`,
   `RTR-VER-001`, `RTR-VULN-001`, `NET-NAME-001`, `NET-SEG-002`): gone is
   `not_verified` (`no_proof`).
