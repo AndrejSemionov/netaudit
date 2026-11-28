@@ -283,7 +283,7 @@ def test_every_device_says_what_its_probe_covered():
         GATEWAY_XML, host('192.168.30.5', port(445, 'microsoft-ds'), timedout=True), BUH_GW)))
     assert device(timed, '192.168.30.5')['probe']['complete'] is False
     assert device(timed, '192.168.40.254')['probe'] == {'ports': [], 'open': [], 'closed': [], 'filtered': [],
-                                                        'complete': False}
+                                                        'complete': False, 'why': 'not_scanned'}
 
 
 # ---------------------------------------------------------------------------

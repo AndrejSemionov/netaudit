@@ -162,3 +162,44 @@ def test_the_violation_on_the_stand_comes_with_routeros_lines(ruled):
                                      f'protocol=tcp dst-port=445 action=drop comment="{guide["tag"]}"')
     assert guide['keep_unknown'] is False
     assert guide['undo'][-1] == f'/ip firewall filter remove [find where comment="{guide["tag"]}"]'
+
+
+# ---------------------------------------------------------------------------
+# access policy PR C: the retest after a change on the stand's gateway
+# (docs/research/network_access_policy.md §6, §11)
+# ---------------------------------------------------------------------------
+
+def _report(name: str) -> dict:
+    result = _load(name)
+    return {'timestamp': result['_timestamp'], 'results': {'lan_audit': result}}
+
+
+def _retest(*names: str) -> dict:
+    from netaudit_pkg import lan_retest
+    out = lan_retest.retest([_report(n) for n in names], 'CI stand')
+    place = next(p for p in out['places'] if p['address'] == SCANNER)
+    assert place['comparable'] is True, place['reason']
+    return {i['id']: i for i in place['items']}
+
+
+def test_smb_blocked_on_the_gateway_is_closed_on_the_stand():
+    """setup.sh drops SMB to the accounting server on the gateway, then runs
+    the audit with the rules again: 445 is silent while Redis answers in the
+    same run, so the violation is closed (§6.3 a), and SMBv1 is only not
+    reachable from here - the server itself is not fixed."""
+    items = _retest('policy', 'retest1')
+    path = items[f'NET-POL-001:{SCANNER}:{BUH}:445']
+    assert path['state'] == 'closed'
+    assert path['evidence'][0]['how'] == 'other_port_open'
+    smb = items[f'NET-SMB-001:{BUH}']
+    assert smb['state'] == 'not_reachable_from_here' and smb['software'] == 'unknown'
+    assert items[f'NET-DB-001:{BUH}:6379']['state'] == 'still_present'
+
+
+def test_a_server_blocked_entirely_is_not_verified_on_the_stand():
+    """Then everything to the server is dropped: it does not answer at all,
+    which an audit cannot tell from a server switched off (review R1)."""
+    items = _retest('retest1', 'retest2')
+    redis = items[f'NET-DB-001:{BUH}:6379']
+    assert redis['state'] == 'not_verified' and redis['reason'] == 'no_answer'
+    assert redis['context'] is None
