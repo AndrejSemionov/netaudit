@@ -644,19 +644,21 @@ def _flat_network(search: dict | None, devices: list[dict], scanned: str, findin
 
 # ---- the owner's access rules (docs/research/network_access_policy.md §3-4) ----
 
-_EMPTY_PROBE = {'ports': [], 'open': [], 'closed': [], 'filtered': [], 'complete': False}
+_EMPTY_PROBE = {'ports': [], 'open': [], 'closed': [], 'filtered': [], 'complete': False, 'why': 'not_scanned'}
 
 
 def _probe(d: dict, ports_error: str | None, extra: dict) -> dict:
     """What the port scan covered on one device (§4.3): the ports probed, how
-    each answered, and whether the probe of this device is complete."""
+    each answered, whether the probe of this device is complete, and why
+    not (`why`, for the retest's not_verified reason, §6.2)."""
     if d['kind'] == 'this_machine' or not d['_scanned']:
         return dict(_EMPTY_PROBE)
     failed = d['ip'] in extra.get('failed', ())
     probed = set(lan.SCAN_PORTS) | (set() if failed else set(extra.get('hosts', {}).get(d['ip'], ())))
+    why = 'nmap_error' if ports_error else 'timeout' if d['_timedout'] else 'extra_failed' if failed else None
     return {'ports': sorted(probed), 'open': sorted({p['port'] for p in d['_ports']} & probed),
             'closed': sorted(set(d['_closed']) & probed), 'filtered': sorted(set(d['_filtered']) & probed),
-            'complete': not ports_error and not d['_timedout'] and not failed}
+            'complete': why is None, 'why': why}
 
 
 def _why_incomplete(d: dict, ports_error: str | None, extra: dict) -> str:

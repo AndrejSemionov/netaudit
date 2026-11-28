@@ -10,10 +10,12 @@
 #                without a password
 #   .40  quiet   drops every TCP and ICMP packet, answers ARP only
 #   .50  clean   OpenSSH with Debian 12 defaults
-#   .10  scanner runs lan_audit as uid 1000 with no capabilities, three times:
-#                level 1, level 2, and level 1 with access rules
-#                (docs/research/network_access_policy.md §11); results in
-#                $RUNNER_TEMP/lan-stand
+#   .10  scanner runs lan_audit as uid 1000 with no capabilities: level 1,
+#                level 2, level 1 with access rules
+#                (docs/research/network_access_policy.md §11), and that
+#                again twice for the retest (§6): after SMB to the
+#                accounting server is dropped on the gateway, and after
+#                everything to it is; results in $RUNNER_TEMP/lan-stand
 # Segment B, 172.30.20.0/24 ("accounting", docs/research/network_audit.md §13):
 #   .20  buh     the old server's services again (SMB, Redis...), its way back
 #                to segment A through the gateway - found through the router
@@ -63,11 +65,20 @@ WAIT
 for _ in $(seq 60); do docker exec quiet test -f /ready && break; sleep 1; done
 docker exec quiet test -f /ready
 
-for level in 1 2 policy; do
+scan() {
   docker run --rm --name scanner --network "$NET" --ip 172.30.10.10 --cap-add NET_ADMIN \
     -v "$ROOT:/src:ro" -v "$OUT:/out" nalan-scanner sh -c \
     "ip route replace default via 172.30.10.254 \
      && exec setpriv --reuid=1000 --regid=1000 --init-groups --inh-caps=-all --bounding-set=-all -- \
-        env HOME=/tmp python3 /src/tests/e2e_lan/run_scan.py $level /out/level$level.json > /out/level$level.log 2>&1"
+        env HOME=/tmp python3 /src/tests/e2e_lan/run_scan.py $1 /out/level$1.json > /out/level$1.log 2>&1"
+}
+for level in 1 2 policy; do
+  scan "$level"
 done
+# the retest (docs/research/network_access_policy.md §6, §11): the operator's
+# manual change is made on the stand's gateway - the stand changes, never NetAudit
+docker exec gw iptables -I FORWARD -d 172.30.20.20 -p tcp --dport 445 -j DROP
+scan retest1
+docker exec gw iptables -I FORWARD -d 172.30.20.20 -j DROP
+scan retest2
 ls -l "$OUT"

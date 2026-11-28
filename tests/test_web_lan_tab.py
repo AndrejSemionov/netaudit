@@ -283,6 +283,43 @@ def test_findings_show_the_manual_guide():
     assert 'navigator.clipboard.writeText' in copy and 'textContent' in copy and 'innerHTML' not in copy
 
 
+RETEST_STATES = ('still_present', 'closed', 'new', 'not_verified', 'policy_changed', 'not_comparable',
+                 'not_reachable_from_here')
+RETEST_REASONS = ('no_previous', 'address', 'range', 'level', 'mac', 'no_answer', 'no_open_port', 'still_answers',
+                  'segment_not_scanned', 'old_report', 'not_scanned', 'nmap_error', 'timeout', 'extra_failed',
+                  'incomplete', 'port_not_probed', 'rules_unreadable', 'incomplete_collection', 'no_proof')
+
+
+def test_retest_section_in_the_tab():
+    """Access policy PR C (docs/research/network_access_policy.md §6, §8):
+    the newest audit from each place against the previous comparable one,
+    both times shown, other places only as "probably blocked" context."""
+    page = INDEX[INDEX.index('id="tab-lan"'):INDEX.index('id="tab-trends"')]
+    for part in ('onclick="loadLanRetest()"', 'id="lanRetest"', 'id="lanRetestStatus"'):
+        assert part in page, part
+    keys = ['lan.retest.title', 'lan.retest.hint', 'lan.retest.load', 'lan.retest.loading', 'lan.retest.none',
+            'lan.retest.legend', 'lan.retest.place', 'lan.retest.when', 'lan.retest.col.state',
+            'lan.retest.col.finding', 'lan.retest.col.why', 'lan.retest.col.reachable', 'lan.retest.col.software',
+            'lan.retest.how.refused', 'lan.retest.how.other_port_open', 'lan.retest.probably',
+            'lan.retest.decision', 'lan.retest.rule_changed', 'lan.retest.software.fixed',
+            'lan.retest.software.not_fixed', 'lan.retest.software.unknown', 'lan.retest.seen_from',
+            'lan.retest.yes', 'lan.retest.no']
+    keys += [f'lan.retest.state.{s}' for s in RETEST_STATES] + [f'lan.retest.reason.{r}' for r in RETEST_REASONS]
+    for lang in ('ru', 'en'):
+        block = _lang_block(lang)
+        for key in keys:
+            assert f"'{key}':" in block, (lang, key)
+    functions = _functions(_script())
+    load = functions['loadLanRetest']
+    assert "fetch('/api/lan/retest?client=' + encodeURIComponent(client))" in load
+    assert 'out.innerHTML = renderLanRetest(data);' in load
+    assert 'LAN_RETEST_TICKET' in load                     # a late answer never lands over a newer one
+    render = functions['renderLanRetest']
+    assert render.lstrip().split('\n')[1].strip() == 'data = escDeep(data);'
+    for part in ('i.evidence', 'i.context', 'i.decision', 'i.software', 'p.before.timestamp', 'p.now.timestamp'):
+        assert part in render or part in functions['lanRetestWhy'], part
+
+
 def test_the_static_isolation_advice_names_no_device_command():
     """Review PR B, B2: the fix text of NET-SEG-001 is shown for any router,
     so it carries no RouterOS line - exact lines only come with the guide,

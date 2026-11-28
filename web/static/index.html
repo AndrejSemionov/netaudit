@@ -318,6 +318,13 @@
       <div id="lanRules"></div>
       <div class="status" id="lanRulesStatus"></div>
     </div>
+    <div class="settings-group">
+      <h2 data-i18n="lan.retest.title">Повторная проверка</h2>
+      <p class="hint" data-i18n="lan.retest.hint">После ручных изменений запустите аудит снова из того же места (тот же компьютер, тот же адрес, тот же уровень) и сравните. Для каждого места берётся его последний аудит и предыдущий сопоставимый. NetAudit только читает сохранённые отчёты.</p>
+      <div class="wp-form"><button onclick="loadLanRetest()" data-i18n="lan.retest.load">Сравнить с прошлым аудитом</button></div>
+      <div class="status" id="lanRetestStatus"></div>
+      <div id="lanRetest"></div>
+    </div>
     <div id="lanResult"></div>
   </div>
 </div>
@@ -2510,6 +2517,84 @@ async function loadLanMerged() {
   switchTab('lan');
   status.textContent = '';
   out.innerHTML = renderLan(data);
+}
+
+// the retest after manual changes (docs/research/network_access_policy.md §6, §8): read-only;
+// an answer only counts while its ticket is the latest, so a slow answer never replaces a newer one
+let LAN_RETEST_TICKET = 0;
+const LAN_RETEST_PILL = { closed: 'ok', not_reachable_from_here: 'ok', still_present: 'bad', new: 'bad',
+  not_verified: 'warn', policy_changed: 'warn', not_comparable: 'warn' };
+
+async function loadLanRetest() {
+  const out = document.getElementById('lanRetest');
+  const status = document.getElementById('lanRetestStatus');
+  const client = document.getElementById('lanClient').value.trim();
+  const ticket = ++LAN_RETEST_TICKET;
+  status.textContent = t('lan.retest.loading');
+  const res = await fetch('/api/lan/retest?client=' + encodeURIComponent(client)).catch(() => null);
+  const data = res && res.ok ? await res.json().catch(() => null) : null;
+  if (ticket !== LAN_RETEST_TICKET) return;
+  if (!data) {
+    status.textContent = t('run.error') + ': ' + t('run.unknown');
+    return;
+  }
+  status.textContent = '';
+  out.innerHTML = renderLanRetest(data);
+}
+
+// one row's evidence, from the escaped copy renderLanRetest() made
+function lanRetestWhy(i) {
+  const fill = (text, values) => Object.keys(values).reduce((s, k) => s.split('{' + k + '}').join(values[k]), text);
+  const parts = [];
+  const evidence = Array.isArray(i.evidence) ? i.evidence : [];
+  if (i.state === 'closed' || i.state === 'not_reachable_from_here') {
+    for (const e of evidence.filter(x => x.proven)) {
+      parts.push(fill(t('lan.retest.how.' + e.how), { device: e.device, port: e.port, other: e.other_port }));
+    }
+  }
+  if (i.reason) parts.push(t('lan.retest.reason.' + i.reason));
+  const d = i.decision;
+  if (d && i.state === 'policy_changed') {
+    parts.push(fill(t('lan.retest.decision'), { before: t('lan.rules.decision.' + d.before), now: t('lan.rules.decision.' + d.now),
+      rules_before: (d.rules_before || []).join(', ') || '—', rules_now: (d.rules_now || []).join(', ') || '—' }));
+  } else if (d && d.rule_changed) {
+    parts.push(fill(t('lan.retest.rule_changed'), { rules_before: (d.rules_before || []).join(', ') || '—',
+      rules_now: (d.rules_now || []).join(', ') || '—' }));
+  }
+  const c = i.context;
+  if (c && c.before && c.after) {
+    parts.push(fill(t('lan.retest.probably'), { place: c.before.address, t1: c.before.timestamp, t2: c.after.timestamp }));
+  }
+  return parts.join(' ');
+}
+
+function renderLanRetest(data) {
+  data = escDeep(data);
+  const places = Array.isArray(data.places) ? data.places : [];
+  if (!places.length) return `<p class="hint">${t('lan.retest.none')}</p>`;
+  const yesNo = v => v === true ? t('lan.retest.yes') : v === false ? t('lan.retest.no') : '—';
+  let html = `<p class="hint">${t('lan.retest.legend')}</p>`;
+  for (const p of places) {
+    html += `<div class="card"><h2>${t('lan.retest.place')} ${p.address} (${p.subnet})</h2>`;
+    if (!p.comparable) {
+      html += `<p class="timing">${p.now.timestamp}: ${t('lan.retest.state.not_comparable')}. ${t('lan.retest.reason.' + p.reason)}</p></div>`;
+      continue;
+    }
+    const rows = (Array.isArray(p.items) ? p.items : []).map(i => {
+      const seen = i.software_seen && i.software !== 'unknown' && i.state !== 'still_present' && i.state !== 'new'
+        ? ` <span class="timing">${t('lan.retest.seen_from').split('{place}').join(i.software_seen.address).split('{time}').join(i.software_seen.timestamp)}</span>` : '';
+      const where = [i.device, (Array.isArray(i.ports) ? i.ports : []).join(', ')].filter(Boolean).join(':');
+      const pillClass = LAN_RETEST_PILL[i.state] || '';
+      return `<tr><td><span class="pill ${pillClass}">${t('lan.retest.state.' + i.state)}</span></td>
+        <td>${t('lan.title.' + i.control)}<div class="timing">${where}</div></td>
+        <td class="timing">${lanRetestWhy(i)}</td><td>${i.kind === 'device' ? yesNo(i.reachable) : ''}</td>
+        <td>${i.software ? t('lan.retest.software.' + i.software) + seen : ''}</td></tr>`;
+    }).join('');
+    html += `<p class="timing">${t('lan.retest.when')} ${p.before.timestamp} → ${p.now.timestamp}</p>
+      <table><tr><th>${t('lan.retest.col.state')}</th><th>${t('lan.retest.col.finding')}</th><th>${t('lan.retest.col.why')}</th>
+      <th>${t('lan.retest.col.reachable')}</th><th>${t('lan.retest.col.software')}</th></tr>${rows}</table></div>`;
+  }
+  return html;
 }
 
 // the owner's access rules (docs/research/network_access_policy.md §8): kept as

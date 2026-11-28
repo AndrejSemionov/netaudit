@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Network audit, the retest after you change the network by hand: "Retest"
+  in the tab or `netaudit lan-retest --client X [--json]` compares the
+  newest audit from each place with the previous comparable one (same
+  computer, address, range and level). Each finding is still there,
+  closed, new, not verified, rules changed, or not comparable. "Closed"
+  needs proof from that same new probe: the port refused the connection,
+  or it was silent while another port of the device answered. A device
+  that did not answer at all, a timeout or a scan error is "not verified".
+  Audits from other places are only context ("probably blocked" when the
+  device answered there within 30 minutes before and after), never proof.
+  When the access rules' decision for a path changed, the row says "rules
+  changed" instead of comparing. For a device's own problem (SMBv1, a
+  known vulnerability…) the retest keeps "reachable from here" apart from
+  "fixed on the device": blocking the port does not fix the software.
+  Read-only: it compares saved reports.
 - Network audit, how to fix it by hand: a forbidden service that answers
   (`NET-POL-001`), a sensitive service of another segment (`NET-SEG-001`)
   and one flat network (`NET-SEG-002`) now come with a guide built from

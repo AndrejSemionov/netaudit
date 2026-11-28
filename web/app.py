@@ -26,6 +26,7 @@ from netaudit_pkg import (
     host_summary,
     hosts,
     lan_merge,
+    lan_retest,
     storage,
     streaming,
     timing,
@@ -569,6 +570,14 @@ def api_lan_merged(client: str = '') -> dict:
     reports = [r for r in storage.reports_with_check('lan_audit')
                if (r.get('results', {}).get('lan_audit') or {}).get('client', '') == client]
     return lan_merge.apply_labels(lan_merge.merge(reports), storage.lan_segment_labels(client))
+
+
+@app.get('/api/lan/retest')
+def api_lan_retest(client: str = '') -> dict:
+    """The retest after manual changes (docs/research/network_access_policy.md
+    §6): the newest audit from each place against the previous comparable
+    one. Read-only."""
+    return lan_retest.retest(storage.reports_with_check('lan_audit'), client)
 
 
 # --- Tools ---

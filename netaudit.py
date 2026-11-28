@@ -37,7 +37,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from netaudit_pkg import __version__, host_summary, hosts, notify, storage, trends
+from netaudit_pkg import (
+    __version__,
+    host_summary,
+    hosts,
+    lan_retest,
+    notify,
+    storage,
+    trends,
+)
 from netaudit_pkg.engine import (
     DEFAULT_MAX_PARALLEL,
     list_available,
@@ -627,6 +635,73 @@ def cmd_lan_policy(args):
         _print_lan_rules(current)
 
 
+_RETEST_REASON = {
+    'vantage': 'no earlier audit from this subnet', 'no_previous': 'no earlier audit from this place',
+    'address': 'the earlier audit ran from another address - a firewall may treat it differently',
+    'range': 'the earlier audit scanned another range', 'level': 'the earlier audit ran at another level',
+    'mac': 'another device has this address now',
+    'no_answer': 'the device did not answer at all - it may be switched off, or blocked entirely',
+    'no_open_port': 'no port of the device completed a connection in this run (a reset elsewhere proves nothing)',
+    'still_answers': 'the port still answers', 'segment_not_scanned': 'its segment was not scanned this time',
+    'old_report': 'an older report without probe detail', 'not_scanned': 'the device was not port-scanned',
+    'nmap_error': 'the port scan failed', 'timeout': 'the port scan timed out on it',
+    'extra_failed': "the probe of the rules' extra ports failed", 'incomplete': 'the probe was incomplete',
+    'port_not_probed': 'the port was not probed this time', 'rules_unreadable': 'the access rules could not be read',
+    'incomplete_collection': 'the service answers, but the collection on the device was incomplete',
+    'no_proof': 'gone, but nothing here proves it closed',
+}
+
+
+def _retest_note(item: dict) -> str:
+    """One line of evidence for `lan-retest` (docs/research/network_access_policy.md §6)."""
+    proven = [e for e in item['evidence'] if e['proven']]
+    if item['state'] in ('closed', 'not_reachable_from_here') and proven:
+        note = '; '.join(f"{e['device']}:{e['port']} refused the connection" if e['how'] == 'refused' else
+                         f"{e['device']}:{e['port']} silent while port {e['other_port']} answered in the same run"
+                         for e in proven)
+    elif item['state'] == 'policy_changed' and item['decision']:
+        d = item['decision']
+        note = (f"rules: {d['before']} ({', '.join(d['rules_before']) or '-'}) -> {d['now']} "
+                f"({', '.join(d['rules_now']) or '-'})")
+    else:
+        note = _RETEST_REASON.get(item['reason'] or '', '')
+    if item['decision'] and item['decision']['rule_changed'] and item['state'] != 'policy_changed':
+        note += (f"; now decided by {', '.join(item['decision']['rules_now'])} instead of "
+                 f"{', '.join(item['decision']['rules_before'])}")
+    context = item.get('context')
+    if context:
+        note += (f"; probably blocked - answered from {context['before']['address']} at "
+                 f"{context['before']['timestamp']} and {context['after']['timestamp']} (not proof)")
+    if item['software'] and item['state'] not in ('still_present', 'new'):
+        seen = item.get('software_seen')
+        note += f"; software: {item['software']}" + (f" (seen from {seen['address']} at {seen['timestamp']})"
+                                                      if seen else '')
+    return note.strip('; ')
+
+
+def cmd_lan_retest(args):
+    """The retest after manual changes (docs/research/network_access_policy.md
+    §6): the newest network audit from each place against the previous
+    comparable audit from that place. Reads saved reports only."""
+    out = lan_retest.retest(storage.reports_with_check('lan_audit'), args.client)
+    if args.json:
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return
+    if not out['places']:
+        print(f'No network audit of {args.client!r} yet: nothing to compare.')
+        return
+    print('closed = proven by the same probe; not_verified = it could not be seen. '
+          'Audits from other places are context, never proof.')
+    for place in out['places']:
+        where = f"{args.client}, from {place['address']} ({place['subnet']})"
+        if not place['comparable']:
+            print(f"{where}: {place['now']['timestamp']} not comparable - {_RETEST_REASON[place['reason']]}")
+            continue
+        print(f"{where}: {place['now']['timestamp']} compared with {place['before']['timestamp']}")
+        for item in place['items']:
+            print(f"  {item['state']:<24} {item['id']}  {_retest_note(item)}".rstrip())
+
+
 def _print_lan_rules(policy: dict) -> None:
     for r in policy['rules']:
         note = f"  # {r['note']}" if r.get('note') else ''
@@ -899,6 +974,11 @@ def build_parser(detailed: bool = True):
     p_lanp.add_argument('--file', help='set: a JSON list of rules (source, destination, service, decision, note)')
     p_lanp.add_argument('--json', action='store_true', help='show: machine-readable output')
     p_lanp.set_defaults(func=cmd_lan_policy)
+
+    p_lanr = sub.add_parser('lan-retest', help='Compare the newest network audit with the previous one from that place')
+    p_lanr.add_argument('--client', default='', help='Client / network name, as in the network audit')
+    p_lanr.add_argument('--json', action='store_true', help='Machine-readable output')
+    p_lanr.set_defaults(func=cmd_lan_retest)
 
     p_tools = sub.add_parser('tools', help='Status of external tools')
     p_tools.set_defaults(func=cmd_tools)
