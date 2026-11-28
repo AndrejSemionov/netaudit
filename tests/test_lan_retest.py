@@ -583,4 +583,3 @@ def test_the_software_is_fixed_only_on_the_same_device(seen_mac, software):
     item = row(out, subject_id('NET-SMB-001', OWN_PC))
     assert item['state'] == 'not_reachable_from_here' and item['software'] == software
     assert (item['software_seen'] is not None) is (software == 'fixed')
-
