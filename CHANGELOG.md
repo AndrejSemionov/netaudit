@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Network audit: the general advice for one flat network, the router's
+  management services, UPnP on the router, SMBv1 and unsigned SMB no longer
+  shows RouterOS, PowerShell or Samba lines. It was shown whatever the
+  router or SMB server really was, and a "MikroTik:" or "Windows:" label
+  does not make a line fit this device. The advice now says what to change
+  and how to do it safely, and points to the device's documentation; exact
+  lines stay only in the guides, for an identified platform. Old saved
+  reports show the new text too.
 - Network audit, the retest after you change the network by hand: "Retest"
   in the tab or `netaudit lan-retest --client X [--json]` compares the
   newest audit from each place with the previous comparable one (same

@@ -488,6 +488,73 @@ As built (review PR B, B2): the static text names no device command at all,
 for any router and in old saved reports too; it points to the guide, which
 gives exact lines only for an identified MikroTik.
 
+### 5.1 Follow-up: the other generic fix texts (contract, 2026-11-29)
+
+Agreed by Claude and GPT/Codex (`.ai/TASK.md`, PROPOSAL v2, step 1); USER:
+«Да, начинай».
+
+**FACT** (main `ba4984e`): five more static texts carry commands or
+configuration lines of one platform, and the tab shows them whatever the
+device is. The text is chosen by the finding's control id
+(`index.html` `lanFindingHtml`: `lanText('lan.fix.' + control, …)`), so
+the same text also reaches old saved reports.
+
+| Key (RU and EN) | Raised for | Lines it carries today |
+|---|---|---|
+| `lan.fix.NET-SEG-002` | any gateway (`lan_audit.py` `_flat_network`) | RouterOS `/interface vlan`, `/ip firewall filter chain=forward` |
+| `lan.fix.RTR-SVC-001` | any router (`_router_findings`) | RouterOS `/ip service …`, `/tool bandwidth-server …`, an invented admin subnet `10.0.99.0/24` |
+| `lan.fix.RTR-UPNP-001` | any router that answers UPnP | RouterOS `/ip upnp set enabled=no` |
+| `lan.fix.NET-SMB-001` | any SMB server with SMBv1 | Windows PowerShell `Set-SmbServerConfiguration`, `Disable-WindowsOptionalFeature`; Samba `server min protocol` |
+| `lan.fix.NET-SMB-002` | any SMB server without signing | a Windows Group Policy name, PowerShell `Set-SmbServerConfiguration`; Samba `server signing` |
+
+A "Windows:" or "Samba:" label does not make the line apply to this
+device: an SMB server can be a NAS or a printer with its own settings.
+
+**Contract:**
+1. These five texts give **no executable line and no configuration
+   snippet** of any platform, RU and EN. They keep what to achieve and how
+   to do it safely:
+   - NET-SEG-002: the segments to create, rules between them, a guest
+     network with client isolation, and that the way depends on the router
+     and switches (their documentation);
+   - RTR-SVC-001: turn off the management services not needed, allow the
+     rest only from the administrators' addresses, keep your own
+     management access first, save a copy of the settings; no subnet is
+     named;
+   - RTR-UPNP-001: turn UPnP off if it is not needed, forward the needed
+     ports by hand;
+   - NET-SMB-001: turn SMBv1 off in the settings of that device's SMB
+     server, find first who still needs SMBv1 (old scanners, NAS) and
+     update or separate them;
+   - NET-SMB-002: make SMB signing mandatory there, check first that the
+     clients support it.
+2. A text names a NetAudit guide only where one is attached to that
+   finding: NET-SEG-002 has the plan guide (PR B); RTR-SVC-001,
+   RTR-UPNP-001 and NET-SMB-001/002 have none and do not claim one.
+3. Unchanged: the structured guides of PR B (exact lines only for an
+   identified platform), `RTR-VER-001` and `RTR-VULN-001` (raised only when
+   the router is RouterOS), `NET-VULN-002` (raised only for the Debian
+   package `openssh`, the one entry of `lan_vulns._DEBIAN_PACKAGES`; its
+   text must be revisited if more packages are added). No new platform
+   classifier.
+4. **Tests** (RED, then GREEN):
+   - static: the five texts, RU and EN, carry none of the lines in the
+     table above (targeted, not a blacklist over the whole app);
+   - rendered, the page's own `lanFindingHtml`/`lanGuideHtml` with the real
+     `I18N` (node, on the CI runners), RU and EN: the five findings built by
+     the audit for an unknown router, a known router that is not MikroTik,
+     and SMB on a Samba server, a Windows computer and an unknown device;
+     also an old saved finding without `guidance`: no line of the table
+     anywhere in the HTML;
+   - positive control: the guide of an identified MikroTik still carries
+     its RouterOS lines and the manual-only note (`lan.guide.manual`).
+
+As built: the five RU/EN texts in `web/static/i18n.js`; tests
+`tests/test_web_lan_tab.py` (static) and `tests/test_web_lan_guide_runtime.py`
+(rendered; the unknown router answers UPnP without a manufacturer, the other
+router is TP-Link by its MAC vendor and UPnP; the SMB servers are Samba,
+Windows and one with no product).
+
 ---
 
 ## 6. Verification after manual changes (proposal)
