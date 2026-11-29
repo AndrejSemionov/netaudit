@@ -549,6 +549,12 @@ device: an SMB server can be a NAS or a printer with its own settings.
    - positive control: the guide of an identified MikroTik still carries
      its RouterOS lines and the manual-only note (`lan.guide.manual`).
 
+As built: the five RU/EN texts in `web/static/i18n.js`; tests
+`tests/test_web_lan_tab.py` (static) and `tests/test_web_lan_guide_runtime.py`
+(rendered; the unknown router answers UPnP without a manufacturer, the other
+router is TP-Link by its MAC vendor and UPnP; the SMB servers are Samba,
+Windows and one with no product).
+
 ---
 
 ## 6. Verification after manual changes (proposal)
