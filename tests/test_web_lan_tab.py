@@ -329,6 +329,41 @@ def test_the_static_isolation_advice_names_no_device_command():
         assert '/ip ' not in text and 'firewall filter' not in text and 'chain=' not in text, lang
 
 
+# generic fix texts shown for any device (docs/research/network_access_policy.md §5.1)
+# and the lines of one platform they carried before
+GENERIC_FIXES = ('NET-SEG-002', 'RTR-SVC-001', 'RTR-UPNP-001', 'NET-SMB-001', 'NET-SMB-002')
+DEVICE_LINES = ('/ip ', '/interface', '/tool ', 'chain=', 'enabled=no', '10.0.99.0/24',            # RouterOS
+                'PowerShell', 'Set-SmbServerConfiguration', 'Disable-WindowsOptionalFeature', '$true', '$false',
+                'Microsoft network server', 'Сервер сети Microsoft',                               # Windows
+                'smb.conf', 'server min protocol', 'server signing')                               # Samba
+
+
+def fix_text(control: str, lang: str) -> str:
+    return re.search(rf"'lan\.fix\.{re.escape(control)}': '([^']*)'", _lang_block(lang)).group(1)
+
+
+def test_the_generic_advice_names_no_line_of_one_platform():
+    """§5.1: these five texts are shown whatever the router or SMB server is,
+    so they say what to achieve and carry no command or configuration line
+    of any platform - a "Windows:" or "Samba:" label does not make a line
+    apply to this device."""
+    for lang in ('ru', 'en'):
+        for control in GENERIC_FIXES:
+            text = fix_text(control, lang)
+            assert text, (lang, control)
+            for line in DEVICE_LINES:
+                assert line not in text, (lang, control, line)
+
+
+def test_only_the_flat_network_advice_points_to_a_guide():
+    """§5.1: NET-SEG-002 comes with the plan guide (PR B); the router and SMB
+    findings have none, so their advice never sends you to one."""
+    for lang, word in (('ru', 'инструкц'), ('en', 'guide')):
+        assert word in fix_text('NET-SEG-002', lang).lower(), lang
+        for control in ('RTR-SVC-001', 'RTR-UPNP-001', 'NET-SMB-001', 'NET-SMB-002'):
+            assert word not in fix_text(control, lang).lower(), (lang, control)
+
+
 def test_the_guide_says_why_it_has_no_exact_lines():
     for lang in ('ru', 'en'):
         block = _lang_block(lang)
