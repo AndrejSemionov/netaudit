@@ -351,20 +351,28 @@ or AI prompt (tests use synthetic secret canaries).
 
 | Probe | What proves it | Severity (proposed) | Mark |
 |---|---|---|---|
-| `/install/`, `/install-dev/` | the installer's page | see the installer paragraph below | markers HYPOTHESIS |
-| `/admin/`, `/admin-dev/` | the back-office login page | medium: the back office at the default address (the first login renames `admin` to `admin<3 digits><16 letters>`, `AdminLoginController.php:108–122` 8.2.9 [FACT], so it should not stay) | marker HYPOTHESIS |
+| `/install/`, `/install-dev/` | the installer's stylesheet `theme/view.css` (`#loaderSpace`, `#btNext` in 1.7.8.11, 8.2.9, 9.2.1) - the installer itself is never run | see the installer paragraph below | FACT (source); refined at implementation, below |
+| `/admin/`, `/admin-dev/` | the file manager stylesheet `filemanager/css/style.css` (identical in 1.7.8.11, 8.2.9, 9.2.1, `#qLpercentage`) - never the login page | medium: the back office at the default address | FACT (source); refined at implementation, below |
 | `/app/config/parameters.yml`, backups of `app/config/parameters.php` (`.bak`, `~`, `.old`, `.orig`, `.save`) and of `config/settings.inc.php` (1.6) | `database_password` / `_DB_PASSWD_` with `cookie_key` / `_COOKIE_KEY_` | **critical**: database password and cookie keys | `app/.htaccess`, `config/.htaccess` deny all [FACT]; which versions still keep `parameters.yml`: UNKNOWN |
 | `/composer.lock`, `/vendor/composer/installed.json` | Composer's JSON | medium (project files public); versions used in PR 2 (§3.3) | FACT (deny rules) |
 | `/docs/CHANGELOG.txt` | version lines | low (version public) | §3.2 |
 | `/var/logs/…` | log lines | high | log file names per version: UNKNOWN (1.7/8 `fingers_crossed` handler in `config_prod.yml`) |
 | `/.git/config` | `[core]` | high | shared with Laravel |
 
+**Refined at implementation (2026-11-30, within the contract): nothing is
+run on the shop.** Opening the admin login of a 1.7/8 shop whose folder is
+still `admin` renames that folder (`AdminLoginController::initContent`,
+8.2.9 `:108–122` [FACT]: the rename runs on the login page itself), and
+opening the installer starts a PHP session (`install-dev/classes/
+session.php:82` [FACT]). Both folders are therefore seen through a static
+stylesheet only, and the installer's guard is told by the version (the
+guard is in 8.2.9 / 9.2.1, `install-dev/index.php:46–50` [FACT]), not by
+running it.
+
 **The installer** (review pass 1, R4). Three separate things, never merged:
-- *Exposure* (observed): the installer's own page answers →
-  `PS-INST-001`, **high** - anyone can open the installer of a live shop.
-  A page that answers "PrestaShop is already installed…" (the guard of
-  8.2.9+ / 9.2.1+, `install-dev/index.php:46–50` [FACT]) → **low**,
-  "delete the folder".
+- *Exposure* (observed): the installer folder answers → `PS-INST-001`,
+  **high** - anyone can open the installer of a live shop. On a version
+  with the guard (8.2.9+ / 9.2.1+) → **low**, "delete the folder".
 - *Advisories* (by version): `GHSA-8rxw-79mh-gmm5` (re-run, high 8.1;
   `< 8.2.9`, `>= 9.0.0, < 9.2.1`) and `GHSA-h2q4-7fp7-m5jp` (object
   injection → RCE, high 8.1; `>= 8.0.0, < 8.2.9`, `>= 9.0.0, < 9.2.1`) are
