@@ -627,7 +627,8 @@ def test_a_redirect_to_another_address_than_the_one_read_is_a_gap(monkeypatch, l
     pages = {BASE + 'app/config/parameters.php.bak': (302, {'Location': location}, '')}
     requested = _site(monkeypatch, pages, cookies=[ps_cookie('9.2.1')])
     result = run()
-    assert location not in requested
+    # http://shop.test/ is asked once anyway, by the http -> https redirect item; never by the probe
+    assert requested.count(location) == (1 if location == f'http://{HOST}/' else 0)
     assert [c['status'] for c in _items(result, 'config_files')] == ['not_checked']
 
 

@@ -206,15 +206,31 @@ def _redirect_target(page: Page | None) -> str | None:
     return urljoin(page.url, page.headers['location'])
 
 
+def _address(url: str) -> tuple | None:
+    """What makes two URLs the same resource: scheme, host, effective port,
+    path and query; the fragment is the browser's (pass 4)."""
+    try:
+        parsed = urlparse(url)
+        port = parsed.port or {'http': 80, 'https': 443}.get(parsed.scheme)
+    except ValueError:
+        return None
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+        return None
+    return parsed.scheme, parsed.hostname.lower(), port, parsed.path or '/', parsed.query
+
+
 def _as_home(page: Page | None, home: Page) -> Page | None:
-    """A probe redirected to the shop's home page (its final address or a
-    redirect on the way to it) is judged by the home page already read:
-    nothing more is asked (review pass 2 C1)."""
+    """A probe redirected to exactly an address the home page was read from
+    (its final address or one of its redirects) is judged by that home page:
+    nothing more is asked (review pass 2 C1). Any other address - another
+    query, port or scheme too - stays an unfollowed redirect, a gap
+    (review pass 3, pass 4)."""
     target = _redirect_target(page)
-    if target is None or urlparse(target).scheme not in ('http', 'https') or not webprobe.same_site(target, home.url):
+    wanted = _address(target) if target is not None else None
+    if wanted is None:
         return page
-    home_paths = {urlparse(h.get('url') or '').path for h in home.hops} | {urlparse(home.url).path}
-    if urlparse(target).path not in home_paths:
+    read = {_address(h.get('url') or '') for h in home.hops} | {_address(home.url)}
+    if wanted not in read:
         return page
     return Page(home.status, home.url, home.headers, home.text, [], truncated=home.truncated)
 
