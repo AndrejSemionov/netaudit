@@ -199,10 +199,35 @@ def cookie_versions(names, host: str, versions) -> set[str]:
 
 # --- probes -----------------------------------------------------------------------------
 
+def _redirect_target(page: Page | None) -> str | None:
+    """Where an unfollowed redirect answer points, or None."""
+    if page is None or page.status not in webprobe.REDIRECTS or not page.headers.get('location'):
+        return None
+    return urljoin(page.url, page.headers['location'])
+
+
+def _as_home(page: Page | None, home: Page) -> Page | None:
+    """A probe redirected to the shop's home page (its final address or a
+    redirect on the way to it) is judged by the home page already read:
+    nothing more is asked (review pass 2 C1)."""
+    target = _redirect_target(page)
+    if target is None or urlparse(target).scheme not in ('http', 'https') or not webprobe.same_site(target, home.url):
+        return page
+    home_paths = {urlparse(h.get('url') or '').path for h in home.hops} | {urlparse(home.url).path}
+    if urlparse(target).path not in home_paths:
+        return page
+    return Page(home.status, home.url, home.headers, home.text, [], truncated=home.truncated)
+
+
 def _seen(page: Page | None, test) -> tuple[str, str]:
-    """('open' | 'closed' | 'not_checked', why) for one probe, by content."""
+    """('open' | 'closed' | 'not_checked', why) for one probe, by content.
+    A redirect to another address is not followed and proves nothing
+    either way: a gap (review pass 2 C1)."""
     if page is None:
         return 'not_checked', 'the request failed'
+    target = _redirect_target(page)
+    if target is not None:
+        return 'not_checked', f'redirected to {urlparse(target).path[:120]}: not followed'
     protection = webprobe.challenge(page)
     if protection:
         return 'not_checked', f'{protection} answered instead of the shop'
@@ -499,12 +524,18 @@ def _missing_evidence(home: Page, pages: dict) -> list[str]:
     for path in (ROBOTS, WEBSERVICE):
         page = pages.get(path)
         protection = webprobe.challenge(page)
+        target = _redirect_target(page)
         if page is None:
             missing.append(f'{path}: the request failed')
         elif protection:
             missing.append(f'{path}: {protection} answered instead of the shop')
+        elif target is not None:
+            missing.append(f'{path}: redirected to {urlparse(target).path[:120]}, not followed')
         elif not webprobe.answered(page):
             missing.append(f'{path}: {webprobe.why(page)}')
+        elif path == ROBOTS and page.status == 200 and page.truncated and not _ROBOTS.search(page.text):
+            # the sign may lie after the part that was read (review pass 2 C3)
+            missing.append(f'{path} is longer than {webprobe.MAX_BODY // 1024} KB and was read in part')
     return missing
 
 
@@ -538,7 +569,7 @@ def check_prestashop_external(url='https://example.com') -> dict:
 
     paths = (ROBOTS, WEBSERVICE, *INSTALLER_FILES, *ADMIN_FILES, *CONFIG_FILES, *PROJECT_FILES, CHANGELOG,
              *log_files(_today()), GIT_CONFIG)
-    pages = {path: _try(base + path) for path in paths}
+    pages = {path: _as_home(_try(base + path), home) for path in paths}
     cookies = _shop_cookies(home)
     signs = _signs(home, cookies, pages)
     if not signs:
