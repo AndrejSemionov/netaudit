@@ -77,6 +77,7 @@ SUPPORT_STATED = {
 _SEVERITY = {'critical': 'critical', 'high': 'high', 'moderate': 'medium', 'medium': 'medium', 'low': 'low'}
 _VERSION = re.compile(r'\d+(?:\.\d+)*')
 _GHSA = re.compile(r'GHSA(?:-[0-9a-z]{4}){3}')
+_TAG = re.compile(r'[0-9][0-9A-Za-z.-]{0,30}')
 
 # --- reviewed data (research §2.1 rule 5, §3.2) -------------------------------------------
 # Built 2026-11-30 from github.com/PrestaShop/PrestaShop: `git merge-base
@@ -223,8 +224,12 @@ def _osv_status(record: dict, version: tuple) -> str | None:
     if not ranges:
         return 'ambiguous'
     for rng in ranges:
+        events = rng.get('events')
+        # an empty or broken range is a gap, never "not affected" (review pass 1 C5)
+        if not isinstance(events, list) or not any(isinstance(e, dict) and 'introduced' in e for e in events):
+            return 'ambiguous'
         inside = False
-        for event in rng.get('events') or []:
+        for event in events:
             if not isinstance(event, dict) or len(event) != 1:
                 return 'ambiguous'
             (kind, value), = event.items()
@@ -582,13 +587,17 @@ def _view(data: dict, status: str, error: str | None, age: float) -> dict:
 
 
 def candidate_versions(now: float | None = None) -> list[str]:
-    """Every version a cookie name is matched against: the snapshot and
-    the tags of the copy, when there is one (never a request of its own
-    beyond load())."""
+    """Every version a cookie name is matched against: the snapshot and the
+    tags of the copy. The copy is loaded first - refreshed when older than a
+    day, under the same failure pause - so a release newer than the
+    snapshot is known on a first run too (review pass 1 C2); without GitHub
+    the snapshot and any older copy are used."""
+    data = load(now)
+    tags = data.get('tags') or []
+    if data['status'] == 'error':
+        tags = (_read() or {}).get('tags') or []
     versions = set(KNOWN_VERSIONS)
-    data = _read()
-    if data:
-        versions |= {t for t in data.get('tags') or [] if isinstance(t, str) and re.fullmatch(r'[0-9][0-9A-Za-z.-]{0,30}', t)}
+    versions |= {t for t in tags if isinstance(t, str) and _TAG.fullmatch(t)}
     return sorted(versions)
 
 

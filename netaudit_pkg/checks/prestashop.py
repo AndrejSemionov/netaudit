@@ -38,7 +38,7 @@ import hashlib
 import ipaddress
 import re
 from datetime import date, datetime, timedelta
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -94,9 +94,29 @@ def _fetch_twice(url: str, follow: bool = True) -> Page:
     return webprobe.fetch_twice(lambda u, f: _fetch(u, f), url, follow)
 
 
+def _probe_once(url: str) -> Page:
+    """A probe's GET: a redirect is followed only to the same path on this
+    site (http -> https, with or without www), never to another path - a
+    static file must not lead to the admin login, which renames its folder
+    on 1.7/8, or to the installer (review pass 1 C1). Any other redirect is
+    the answer itself: the file is not served at that address."""
+    start = url
+    for _ in range(webprobe.MAX_REDIRECTS + 1):
+        page = _fetch(url, False)
+        target = page.headers.get('location') if page.status in webprobe.REDIRECTS else None
+        if not target:
+            return page
+        nxt = urljoin(url, target)
+        if (urlparse(nxt).scheme not in ('http', 'https') or not webprobe.same_site(nxt, start)
+                or urlparse(nxt).path != urlparse(url).path):
+            return page
+        url = nxt
+    raise httpx.TooManyRedirects(f'more than {webprobe.MAX_REDIRECTS} redirects from {start}')
+
+
 def _try(url: str) -> Page | None:
     try:
-        return _fetch_twice(url)
+        return webprobe.fetch_twice(lambda u, f: _probe_once(u), url, False)
     except httpx.HTTPError:
         return None
 
@@ -208,11 +228,14 @@ def _probe(paths, test, pages: dict) -> tuple[list[str], list[str]]:
 
 
 def _item(checked: list, item: str, opened: list, gaps: list, fine: str) -> None:
+    """One group of probes: what is open is a problem, and what could not be
+    checked stays a gap next to it - an exposure never hides a failed probe
+    of the same group (review pass 1 C4)."""
     if opened:
         checked.append({'item': item, 'status': 'problem', 'detail': ', '.join(opened)})
-    elif gaps:
+    if gaps:
         checked.append({'item': item, 'status': 'not_checked', 'detail': '; '.join(gaps)})
-    else:
+    if not opened and not gaps:
         checked.append({'item': item, 'status': 'ok', 'detail': fine})
 
 
@@ -228,6 +251,8 @@ def _changelog_version(page: Page | None) -> str | None:
 def _version(cookies: list, host: str, changelog: str | None) -> tuple[str | None, str | None, str]:
     """(version, source, detail)."""
     names = {c['name'] for c in cookies}
+    # the copy is refreshed (at most daily) before the match: a release newer
+    # than the snapshot is known without knowing the version first (C2)
     matched = cookie_versions(names, host, prestashop_data.candidate_versions()) if names else set()
     by_cookie = next(iter(matched)) if len(matched) == 1 else None
     if len(matched) > 1:
@@ -465,6 +490,24 @@ def _signs(home: Page, cookies: list, pages: dict) -> list[str]:
     return signs
 
 
+def _missing_evidence(home: Page, pages: dict) -> list[str]:
+    """Why "no sign" is not a "no" (review pass 1 C3): the home page was cut
+    before its end, or robots.txt / the webservice gave no answer to judge."""
+    missing = []
+    if home.truncated:
+        missing.append(f'the home page is longer than {webprobe.MAX_BODY // 1024} KB and was read in part')
+    for path in (ROBOTS, WEBSERVICE):
+        page = pages.get(path)
+        protection = webprobe.challenge(page)
+        if page is None:
+            missing.append(f'{path}: the request failed')
+        elif protection:
+            missing.append(f'{path}: {protection} answered instead of the shop')
+        elif not webprobe.answered(page):
+            missing.append(f'{path}: {webprobe.why(page)}')
+    return missing
+
+
 @register(
     id='prestashop_external', label='PrestaShop check (no access)', category='prestashop', risk_level='PASSIVE',
     params=[{'name': 'url', 'type': 'text', 'label': 'Site URL', 'default': 'https://example.com', 'format': 'url'}],
@@ -499,6 +542,12 @@ def check_prestashop_external(url='https://example.com') -> dict:
     cookies = _shop_cookies(home)
     signs = _signs(home, cookies, pages)
     if not signs:
+        missing = _missing_evidence(home, pages)
+        if missing:
+            findings = [_finding('info', 'could not tell whether the shop runs PrestaShop',
+                                 f'{"; ".join(missing)}; nothing was judged', requires_manual_verification=True)]
+            return {'url': base, 'prestashop': None, 'verdict': 'incomplete', 'findings': findings,
+                    'summary': webprobe.summary(findings)}
         findings = [_finding('info', 'no sign of PrestaShop',
                              'no PrestaShop cookie, page object, robots.txt or webservice endpoint; nothing was judged',
                              confidence='medium')]
