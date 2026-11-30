@@ -471,3 +471,85 @@ def test_every_recommendation_is_words_for_a_person(monkeypatch):
     for finding in run()['findings']:
         text = finding.get('recommendation') or ''
         assert '$ ' not in text and 'rm -rf' not in text and 'sudo ' not in text, text
+
+
+# --- review pass 1 (GPT/Codex, C1-C4) ------------------------------------------------------------
+
+@pytest.mark.parametrize('static, dynamic', [('admin/filemanager/css/style.css', 'admin/'),
+                                             ('admin-dev/filemanager/css/style.css', 'admin-dev/index.php'),
+                                             ('install/theme/view.css', 'install/'),
+                                             ('install-dev/theme/view.css', 'install-dev/index.php')])
+def test_a_static_probe_never_follows_a_redirect_to_a_dynamic_page(monkeypatch, static, dynamic):
+    # C1: the login page renames the admin folder, the installer starts a session
+    pages = {BASE + static: (302, {'Location': '/' + dynamic}, ''),
+             BASE + dynamic: (200, {}, INSTALLER_CSS + ADMIN_CSS)}
+    requested = _site(monkeypatch, pages, cookies=[ps_cookie('9.2.1')])
+    result = run()
+    assert BASE + dynamic not in requested
+    assert 'PS-ADM-001' not in _ids(result) and 'PS-INST-001' not in _ids(result)
+
+
+def test_a_probe_redirected_to_another_path_is_not_followed(monkeypatch):
+    pages = {BASE + 'app/config/parameters.yml': (301, {'Location': '/en/'}, ''),
+             BASE + 'en/': (200, {}, f'database_password: {CANARY}\ncookie_key: x\n')}
+    requested = _site(monkeypatch, pages, cookies=[ps_cookie('9.2.1')])
+    result = run()
+    assert BASE + 'en/' not in requested
+    assert 'PS-CFG-001' not in _ids(result)
+
+
+def test_a_probe_redirected_to_the_same_path_on_the_canonical_host_is_followed(monkeypatch):
+    target = f'https://www.{HOST}/app/config/parameters.yml'
+    pages = {BASE + 'app/config/parameters.yml': (301, {'Location': target}, ''),
+             target: (200, {}, f'database_password: {CANARY}\ncookie_key: x\n')}
+    requested = _site(monkeypatch, pages, cookies=[ps_cookie('9.2.1')])
+    result = run()
+    assert target in requested
+    assert 'PS-CFG-001' in _ids(result)
+
+
+def test_a_cut_home_without_a_sign_is_not_told_apart(monkeypatch):
+    # C3: the sign may lie beyond the part that was read
+    big = '<html>' + 'x' * (webprobe.MAX_BODY + 10) + 'var prestashop = {}'
+    _site(monkeypatch, {}, cookies=[], home=big)
+    result = run()
+    assert result['prestashop'] is None
+    assert result['verdict'] == 'incomplete'
+    assert 'not_prestashop' != result['verdict']
+
+
+@pytest.mark.parametrize('failed', [httpx.ConnectError('refused'), (503, {}, 'busy'),
+                                    (403, {'cf-mitigated': 'challenge'}, CHALLENGE)])
+def test_failed_recognition_probes_are_not_a_no(monkeypatch, failed):
+    _site(monkeypatch, {BASE + 'robots.txt': failed}, cookies=[], home=PLAIN_HOME)
+    result = run()
+    assert result['prestashop'] is None
+    assert result['verdict'] == 'incomplete'
+
+
+def test_an_exposure_and_a_gap_in_one_group_are_both_kept(monkeypatch):
+    # C4: a public copy must not hide a copy that could not be checked
+    pages = {BASE + 'app/config/parameters.php.bak': (200, {}, PARAMETERS),
+             BASE + 'app/config/parameters.php.old': httpx.ConnectError('timeout')}
+    _site(monkeypatch, pages, cookies=[ps_cookie('9.2.1')])
+    result = run()
+    assert _by_id(result, 'PS-CFG-001')['severity'] == 'critical'
+    config = [c for c in result['checked'] if c['item'] == 'config_files']
+    assert {c['status'] for c in config} == {'problem', 'not_checked'}
+    gap = next(c for c in config if c['status'] == 'not_checked')
+    assert 'parameters.php.old' in gap['detail']
+    assert result['score']['complete'] is False
+    assert 'config_files' in result['score']['not_checked']
+
+
+def test_every_probe_group_all_open_all_closed_all_failed(monkeypatch):
+    lock_paths = prestashop.PROJECT_FILES
+    _site(monkeypatch, {BASE + p: (200, {}, LOCK) for p in lock_paths}, cookies=[ps_cookie('9.2.1')])
+    project = [c for c in run()['checked'] if c['item'] == 'project_files']
+    assert [c['status'] for c in project] == ['problem']
+    _site(monkeypatch, {BASE + p: httpx.ConnectError('x') for p in lock_paths}, cookies=[ps_cookie('9.2.1')])
+    project = [c for c in run()['checked'] if c['item'] == 'project_files']
+    assert [c['status'] for c in project] == ['not_checked']
+    _site(monkeypatch, {}, cookies=[ps_cookie('9.2.1')])
+    project = [c for c in run()['checked'] if c['item'] == 'project_files']
+    assert [c['status'] for c in project] == ['ok']

@@ -433,3 +433,46 @@ def test_the_copy_holds_no_more_than_the_public_records(remote):
     pd.load(now=NOW)
     saved = json.loads(pd.cache_path().read_text(encoding='utf-8'))
     assert set(saved) >= {'fetched_at', 'advisories', 'osv', 'releases', 'tags'}
+
+
+# --- review pass 1 (GPT/Codex, C2, C5) ------------------------------------------------------------
+
+def test_candidate_versions_refresh_the_copy_on_a_first_run(remote):
+    # C2: a release newer than the snapshot is known without a version first
+    versions = pd.candidate_versions(now=NOW)
+    assert '9.9.0' in versions
+    assert any(call[1].startswith(pd.TAGS_URL.split('?')[0]) for call in remote.calls)
+
+
+def test_candidate_versions_keep_the_snapshot_when_github_fails(remote):
+    remote.fail = {'advisories'}
+    versions = pd.candidate_versions(now=NOW)
+    assert '8.2.8' in versions and '9.9.0' not in versions
+    remote.calls.clear()
+    pd.candidate_versions(now=NOW + 60)
+    assert remote.calls == []          # the failure pause holds here too
+
+
+def test_candidate_versions_use_a_fresh_copy_without_asking(remote):
+    pd.load(now=NOW)
+    remote.calls.clear()
+    assert '9.9.0' in pd.candidate_versions(now=NOW + 3600)
+    assert remote.calls == []
+
+
+@pytest.mark.parametrize('events', [[], [{'fixed': '9.9.9'}], [{'introduced': '0'}, {'fixed': 'soon'}],
+                                    [{'introduced': '0'}, 'fixed'], None])
+def test_an_osv_record_without_usable_events_is_a_gap(events):
+    # C5: an empty or broken range is never "not affected"
+    record = {'id': 'GHSA-0000-evnt-0000', 'affected': [{'package': {'name': 'prestashop/prestashop'},
+                                                          'ranges': [{'type': 'ECOSYSTEM', 'events': events}]}]}
+    affected, ambiguous, _ = _status([], [record], '8.2.8')
+    assert ambiguous == {'GHSA-0000-evnt-0000'} and not affected
+
+
+def test_a_broken_osv_record_does_not_hide_a_valid_one():
+    broken = {'id': 'GHSA-0000-evnt-0000', 'affected': [{'package': {'name': 'prestashop/prestashop'},
+                                                          'ranges': [{'type': 'ECOSYSTEM', 'events': []}]}]}
+    affected, ambiguous, _ = _status([], [broken, O_XX67], '1.6.1.24')
+    assert affected == {'GHSA-xx67-2j3v-h76p'}
+    assert ambiguous == {'GHSA-0000-evnt-0000'}
