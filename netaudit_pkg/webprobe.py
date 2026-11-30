@@ -11,6 +11,10 @@ finding ids, passed in here.
   without www) - at most MAX_REDIRECTS (review #59 pass 1-2).
 - answered(): a 5xx, 408 or 429 is no answer to judge by: "not checked",
   never "closed" (review #59 pass 1).
+- Page.hops: each redirect answer's URL, status and Set-Cookie headers, for
+  a cookie a site sets on a redirect only (docs/research/prestashop_audit.md
+  §3.2, review pass 1 R3); challenge(): the name of a protection service
+  whose page answered instead of the site (§3.5), never "closed".
 - verdict(): critical/high -> danger, medium/low -> warn, any item not
   checked -> incomplete, else ok; score(): 100 minus PENALTY per finding,
   naming what it could not count.
@@ -46,6 +50,7 @@ class Page:
     text: str         # at most MAX_BODY bytes, decoded
     cookies: list = field(default_factory=list)   # each Set-Cookie of the final answer, as sent
     truncated: bool = False   # the body was longer than the limit and was cut
+    hops: list = field(default_factory=list)   # each redirect answer: {'url', 'status', 'cookies'}
 
 
 class OffSiteRedirect(httpx.HTTPError):
@@ -77,6 +82,7 @@ def fetch(url: str, follow: bool = True, *, transport=None, max_body: int = MAX_
     when there was more); redirects checked per hop. Transport errors raise
     httpx.HTTPError."""
     start = url
+    hops = []
     with httpx.Client(timeout=TIMEOUT, follow_redirects=False, transport=transport,
                       headers={'User-Agent': wordpress_org.USER_AGENT}) as client:
         for _ in range(MAX_REDIRECTS + 1):
@@ -87,6 +93,9 @@ def fetch(url: str, follow: bool = True, *, transport=None, max_body: int = MAX_
                         if urlparse(target).scheme not in ('http', 'https') or not same_site(target, start):
                             raise OffSiteRedirect(
                                 f'redirected to another site: {urlparse(target).hostname or target}')
+                        hops.append({'url': url, 'status': resp.status_code,
+                                     'cookies': [v for k, v in resp.headers.multi_items()
+                                                 if k.lower() == 'set-cookie']})
                         url = target
                         continue
                     body = bytearray()
@@ -97,7 +106,7 @@ def fetch(url: str, follow: bool = True, *, transport=None, max_body: int = MAX_
                     text = bytes(body[:max_body]).decode(resp.charset_encoding or 'utf-8', errors='replace')
                     cookies = [v for k, v in resp.headers.multi_items() if k.lower() == 'set-cookie']
                     return Page(resp.status_code, url, {k.lower(): v for k, v in resp.headers.items()}, text,
-                                cookies, truncated=len(body) > max_body)
+                                cookies, truncated=len(body) > max_body, hops=hops)
             except httpx.InvalidURL as e:
                 # httpx parses Location even when it does not follow it: a site's
                 # "javascript:..." must not crash the check (InvalidURL is no HTTPError)
@@ -121,6 +130,28 @@ def answered(page: Page | None) -> bool:
     """Whether the site gave an answer to judge by. A server error, a rate
     limit or a timeout is none: "not checked", never "closed"."""
     return page is not None and page.status < 500 and page.status not in (408, 429)
+
+
+# a protection service's own page, by its header or its words (review pass 1 R3)
+_CHALLENGES = (
+    ('Cloudflare', lambda h, t: h.get('cf-mitigated', '').lower() == 'challenge'
+        or ('/cdn-cgi/challenge-platform/' in t) or 'Attention Required! | Cloudflare' in t),
+    ('Sucuri', lambda h, t: 'Sucuri WebSite Firewall' in t or h.get('x-sucuri-block') is not None),
+    ('Imperva Incapsula', lambda h, t: 'Incapsula incident ID' in t or '_Incapsula_Resource' in t),
+    ('DDoS-Guard', lambda h, t: 'DDoS-Guard' in t and 'ddos-guard' in h.get('server', '').lower()),
+)
+
+
+def challenge(page: Page | None) -> str | None:
+    """The name of the protection service whose page answered instead of
+    the site, or None. A site's own 403 (its rules holding) is no challenge."""
+    if page is None:
+        return None
+    text = page.text[:64 * 1024]
+    for name, test in _CHALLENGES:
+        if test(page.headers, text):
+            return name
+    return None
 
 
 def why(page: Page | None) -> str:

@@ -88,7 +88,8 @@ def _site(monkeypatch, pages, *, cookies=None, home=HOME, home_status=200, home_
     requested.core."""
     requested = _Calls()
     cookies = [ps_cookie('8.2.8')] if cookies is None else cookies
-    pages.setdefault(BASE, (home_status, home_headers or HOME_HEADERS, home, list(cookies)))
+    pages.setdefault(BASE, (home_status, HOME_HEADERS if home_headers is None else home_headers, home,
+                            list(cookies)))
     pages.setdefault(f'http://{HOST}/', (301, {'Location': BASE}, ''))
 
     def fetch(url, follow=True, max_body=None):
