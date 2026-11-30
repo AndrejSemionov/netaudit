@@ -617,3 +617,36 @@ def test_a_whole_robots_txt_without_the_sign_is_a_no(monkeypatch):
     result = run()
     assert result['prestashop'] is False
     assert result['verdict'] == 'not_prestashop'
+
+
+# --- pass 4 (USER «Разрешить pass 4»): the home page is reused only for the exact address read ----
+
+@pytest.mark.parametrize('location', [f'https://{HOST}/?download=config', f'https://{HOST}:8443/',
+                                      f'http://{HOST}/', f'https://{HOST}/?id_lang=2'])
+def test_a_redirect_to_another_address_than_the_one_read_is_a_gap(monkeypatch, location):
+    pages = {BASE + 'app/config/parameters.php.bak': (302, {'Location': location}, '')}
+    requested = _site(monkeypatch, pages, cookies=[ps_cookie('9.2.1')])
+    result = run()
+    assert location not in requested
+    assert [c['status'] for c in _items(result, 'config_files')] == ['not_checked']
+
+
+@pytest.mark.parametrize('location', [f'https://{HOST}/', '/', f'https://{HOST}:443/', f'https://{HOST}/#top',
+                                      f'https://{HOST.upper()}/'])
+def test_the_exact_address_read_is_the_home_page(monkeypatch, location):
+    pages = {BASE + 'app/config/parameters.php.bak': (302, {'Location': location}, '')}
+    requested = _site(monkeypatch, pages, cookies=[ps_cookie('9.2.1')])
+    result = run()
+    assert requested.count(BASE) == 1
+    assert [c['status'] for c in _items(result, 'config_files')] == ['ok']
+
+
+def test_an_exact_hop_of_the_home_page_but_not_another_query_of_it(monkeypatch):
+    pages = {BASE: (302, {'Location': BASE + 'en/'}, '', [ps_cookie('9.2.1')]),
+             BASE + 'en/': (200, HOME_HEADERS, HOME, []),
+             BASE + '.git/config': (302, {'Location': BASE}, ''),
+             BASE + 'docs/CHANGELOG.txt': (302, {'Location': BASE + 'en/?x=1'}, '')}
+    _site(monkeypatch, pages)
+    result = run()
+    assert [c['status'] for c in _items(result, 'git_config')] == ['ok']
+    assert [c['status'] for c in _items(result, 'changelog')] == ['not_checked']
