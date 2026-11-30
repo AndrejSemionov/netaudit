@@ -553,3 +553,67 @@ def test_every_probe_group_all_open_all_closed_all_failed(monkeypatch):
     _site(monkeypatch, {}, cookies=[ps_cookie('9.2.1')])
     project = [c for c in run()['checked'] if c['item'] == 'project_files']
     assert [c['status'] for c in project] == ['ok']
+
+
+# --- review pass 2 (GPT/Codex, C1 and C3 residuals) -----------------------------------------------
+
+def _items(result, item):
+    return [c for c in result['checked'] if c['item'] == item]
+
+
+@pytest.mark.parametrize('static, dynamic, item', [('admin/filemanager/css/style.css', 'admin/', 'admin_folder'),
+                                                   ('install/theme/view.css', 'install/', 'installer')])
+def test_an_unfollowed_redirect_is_a_gap_not_a_closed_door(monkeypatch, static, dynamic, item):
+    pages = {BASE + static: (302, {'Location': '/' + dynamic}, '')}
+    requested = _site(monkeypatch, pages, cookies=[ps_cookie('9.2.1')])
+    result = run()
+    assert BASE + dynamic not in requested
+    gaps = [c for c in _items(result, item) if c['status'] == 'not_checked']
+    assert gaps and 'redirect' in gaps[0]['detail'] and dynamic in gaps[0]['detail']
+    assert item in result['score']['not_checked']
+
+
+def test_a_configuration_copy_redirected_elsewhere_is_a_gap(monkeypatch):
+    pages = {BASE + 'app/config/parameters.php.bak': (302, {'Location': '/download/x'}, '')}
+    requested = _site(monkeypatch, pages, cookies=[ps_cookie('9.2.1')])
+    result = run()
+    assert BASE + 'download/x' not in requested
+    assert [c['status'] for c in _items(result, 'config_files')] == ['not_checked']
+
+
+def test_a_redirect_to_the_home_page_is_judged_by_the_home_page_already_read(monkeypatch):
+    # a catch-all redirect to the shop's front page: its content was read, nothing more is asked
+    pages = {BASE + 'app/config/parameters.php.bak': (301, {'Location': '/'}, ''),
+             BASE + 'docs/CHANGELOG.txt': (302, {'Location': BASE}, '')}
+    requested = _site(monkeypatch, pages, cookies=[ps_cookie('9.2.1')])
+    result = run()
+    assert requested.count(BASE) == 1
+    assert [c['status'] for c in _items(result, 'config_files')] == ['ok']
+    assert [c['status'] for c in _items(result, 'changelog')] == ['ok']
+
+
+def test_a_redirect_to_a_hop_of_the_home_page_counts_as_the_home_page(monkeypatch):
+    pages = {BASE: (302, {'Location': BASE + 'en/'}, '', [ps_cookie('9.2.1')]),
+             BASE + 'en/': (200, HOME_HEADERS, HOME, []),
+             BASE + '.git/config': (302, {'Location': '/'}, '')}
+    _site(monkeypatch, pages)
+    assert [c['status'] for c in _items(run(), 'git_config')] == ['ok']
+
+
+def test_a_cut_robots_txt_without_the_sign_is_not_a_no(monkeypatch):
+    # C3 residual: the sign may lie after the part that was read
+    robots = 'User-agent: *\n' + 'Disallow: /x\n' * 30000
+    assert len(robots) > webprobe.MAX_BODY
+    _site(monkeypatch, {BASE + 'robots.txt': (200, {}, robots)}, cookies=[], home=PLAIN_HOME)
+    result = run()
+    assert result['prestashop'] is None
+    assert result['verdict'] == 'incomplete'
+    assert 'robots.txt' in result['findings'][0]['detail']
+
+
+def test_a_whole_robots_txt_without_the_sign_is_a_no(monkeypatch):
+    _site(monkeypatch, {BASE + 'robots.txt': (200, {}, 'User-agent: *\nDisallow: /cart\n')}, cookies=[],
+          home=PLAIN_HOME)
+    result = run()
+    assert result['prestashop'] is False
+    assert result['verdict'] == 'not_prestashop'
