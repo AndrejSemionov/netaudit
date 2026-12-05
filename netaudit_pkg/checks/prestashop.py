@@ -37,7 +37,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import re
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -126,7 +126,7 @@ def _cert_not_after(host: str, port: int) -> datetime:
 
 
 def _today() -> date:
-    return date.today()
+    return datetime.now(UTC).date()
 
 
 def log_files(today: date) -> tuple[str, ...]:

@@ -238,9 +238,8 @@ def _osv_status(record: dict, version: tuple) -> str | None:
                 return 'ambiguous'
             if kind == 'introduced' and _cmp(version, bound) >= 0:
                 inside = True
-            elif kind == 'fixed' and _cmp(version, bound) >= 0:
-                inside = False
-            elif kind == 'last_affected' and _cmp(version, bound) > 0:
+            elif (kind == 'fixed' and _cmp(version, bound) >= 0) or (kind == 'last_affected'
+                                                                    and _cmp(version, bound) > 0):
                 inside = False
         if inside:
             return 'affected'
