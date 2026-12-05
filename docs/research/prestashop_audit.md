@@ -552,7 +552,8 @@ USER: «PR 2: модули», and «Да, в PR 2» to checking the libraries of
 public `vendor/composer/installed.json` or `composer.lock` too. Scope:
 PS4 (§3.3, §8) plus those libraries. Base: `main` @ `6072fac` (PR 1
 merged). Marks as at the top: FACT / HYPOTHESIS / UNKNOWN. Revision 2
-after GPT/Codex review pass 1 of this section (R1-R4).
+after GPT/Codex review pass 1 of this section (R1-R4); revision 3 after
+pass 2 (R1, R2 residuals): §9.2, §9.3, §9.7, §9.8.
 
 ### 9.1 Which modules a shop shows
 
@@ -578,12 +579,24 @@ after GPT/Codex review pass 1 of this section (R1-R4).
   (`autoload`, `circuit-breaker`, `decimal`, `laminas-code-lts`), 1
   `prestashop-theme` (`classic`), 1 `bundle` (`translationtools-bundle`)].
   The vendor name decides nothing.
-- Its folder: `install-path` of `installed.json` (Composer 2), else
-  composer/installers' rule for that type, `modules/{$name}/` with the
-  name after the vendor [FACT: `PrestashopInstaller.php`; PrestaShop's
-  `composer.json` has no `installer-paths`]. A package with no `type`, or
-  whose folder cannot be told, is not a module: it is listed as a
-  library.
+- **The type and the folder are two separate facts** (review pass 2 R1).
+  A `prestashop-module` stays a module whatever is known of its folder.
+  Its folder is **confirmed** only by `install-path` of `installed.json`
+  (Composer 2), read relative to `vendor/composer/` and accepted only in
+  the form `../../modules/<folder>` (one plain folder name); anything else
+  leaves the folder unknown. From `composer.lock` the folder is only a
+  **candidate**: the package's own `extra.installer-name` when given, else
+  the name after the vendor (composer/installers: `installer-name` and the
+  root `installer-paths` come before the default `modules/{$name}/`
+  [FACT: `BaseInstaller::getInstallPath`, `PrestashopInstaller.php`]; the
+  root `composer.json` is not read - the release removes it [FACT:
+  `ReleaseCreator` patterns] - so a root override stays unknown). A
+  candidate is confirmed when that folder is seen on the page (§9.1) or
+  its `config.xml` names the same module.
+- A module whose folder is not confirmed: no `config.xml` is asked for it
+  and no Friends of Presta record is joined to it (both are keyed by the
+  folder); it is a `module_gaps` item "folder not known". It never falls
+  back to the library rules.
 - Every other type (`library`, `bundle`, `prestashop-theme`, a missing
   type) is a **library**. One package is one thing: a module is never
   also judged as a library, so an advisory counts once.
@@ -593,45 +606,51 @@ after GPT/Codex review pass 1 of this section (R1-R4).
   versions (a value not in Composer's format is a gap). Laravel's reader
   is not changed.
 
-### 9.3 Which version is used (review R2)
+### 9.3 Which version is used (review R2, pass 2 residual)
 
-Facts behind the table: `installed.json` and `composer.lock` describe the
-release's Composer install; a module updated later from the back office
-replaces its folder but not these files [HYPOTHESIS], and a module is not
-downgraded that way [HYPOTHESIS] - so a Composer version of a module is a
-**lower bound**. A library in `vendor/` changes only with the core, so
-its Composer version is the installed one (as Laravel's L3).
-`/modules/<name>/config.xml` is written when the back office lists the
-modules [HYPOTHESIS]: its version is the **declared** one, which can still
-be stale.
+What each source is - no inference from what is not observed:
+- `installed.json` / `composer.lock` describe the release's Composer
+  install: for a **library** in `vendor/` that is the installed version
+  (Laravel's L3 rule); for a **module** it is a **shipped snapshot** only.
+  A module's folder can be replaced from the back office, by hand or from
+  a backup, so the snapshot is neither the current version nor a bound
+  of it (review pass 2: no "no downgrade" assumption).
+- `/modules/<folder>/config.xml` is a file of the module's own folder,
+  written when the back office lists the modules [HYPOTHESIS]: its version
+  is the **declared** one (like the cookie of §3.2) - it can be stale, and
+  is said so. It is the only source of a module's version that is used to
+  judge.
+- OSV is asked by exact version: its answer is about that version only,
+  never a catalogue of the package's other versions [FACT: OSV `query`
+  and `querybatch` take a version; review pass 2 probe]. Friends of
+  Presta records carry their ranges, so they can be compared with any
+  version or listed for an unknown one.
 
-**Libraries** (Laravel's L3 rule, unchanged): `installed.json` first
-(what is installed), else `composer.lock` (said "locked"); a library named
-by both with different versions uses `installed.json` and says so; a file
-cut at 4 MB, or not in Composer's shape, is not read and is a gap. The
-version is "known": its advisories are findings.
+**Libraries** (Laravel's L3 rule, unchanged): `installed.json` first,
+else `composer.lock` (said "locked"); different versions in the two →
+`installed.json`, said so; a file cut at 4 MB or not in Composer's shape
+is not read and is a gap. The version is known: OSV matches are findings
+(`PS-LIB-001`), "none known in OSV.dev" otherwise.
 
 **Modules**:
 
-| What was read for the module | Version used | What its advisories become |
+| What was read for the module (folder confirmed, §9.2) | Version used | Advisories |
 |---|---|---|
-| `config.xml` only | declared (config.xml) | findings |
-| `config.xml` and Composer, config ≥ Composer | declared (config.xml) | findings; the shipped version is named |
-| `config.xml` < Composer | none: the sources contradict | a `module_gaps` item "not judged", both named |
-| Composer only (installed.json, else lock) | lower bound | an advisory every version ≥ the bound is outside of → not affected; any other → "possibly affected - check on the server" item, not a finding, not in the score |
-| installed.json and lock disagree | installed.json's, as a lower bound | as the row above; the lock's is named |
-| neither (seen on the page only) | unknown | each advisory → "possibly affected" item (USER §8 question 3) |
+| `config.xml` of the folder, valid for that module | declared (config.xml); the shipped snapshot, if any, is named beside it, not compared | OSV and Friends of Presta matches → findings `PS-VULN-002`; none → "none known for the declared version" |
+| Composer snapshot only | **unknown** | OSV for the snapshot version and Friends of Presta records that cover it → "possibly affected - the shipped version X has it; check the installed version on the server" items; plus a `module_gaps` item "current version unknown" **always**, an empty OSV answer included |
+| neither (seen on the page only) | unknown | Friends of Presta records of the folder → "possibly affected" items; OSV is not asked (no version); a `module_gaps` item "version unknown, not compared" |
+| folder not confirmed | unknown | as the row above for OSV-by-snapshot only; no Friends of Presta join; `module_gaps` "folder not known" |
 | a source cut, invalid or refused | that source is not used | a `module_gaps` item names it |
 
-"Known" therefore means `config.xml` read and not contradicted. A module
-with no advisory at all is "none known" only for the version used, with
-its source; never for an unknown version.
+A module is never "none known" or "not affected" unless its `config.xml`
+was read; "possibly affected" items are never findings and never in the
+score (USER §8 question 3).
 
 ### 9.4 Requests and their budget (review R3)
 
-- `config.xml` is asked for the modules seen on the page **and** for
-  Composer modules among them (so the contradiction of §9.3 is seen), in
-  the page's order. A **budget of 20 HTTP attempts** in all, counted per
+- `config.xml` is asked for the modules whose folder is seen on the page
+  or confirmed by `install-path` (seen ones first, in the page's order) -
+  it is the only source that gives a module a version (§9.3). A **budget of 20 HTTP attempts** in all, counted per
   request sent: no retry and no redirect followed for these probes (a
   redirect, a timeout or a 5xx is a gap and costs its attempt); when the
   budget is spent, the modules left are a `module_gaps` item and the
@@ -732,23 +751,35 @@ its source; never for an unknown version.
   ranges, unanswered packages, a failed Friends of Presta copy),
   `libraries`, `library_gaps`. Every gap is `not_checked`, so the score
   says it is incomplete; a failed data source is never "none known".
-- No secret is read: Composer files and config.xml hold none; contents
-  are parsed for names and versions only; nothing goes to the AI prompt
-  but the result. The tab escapes every new field (module, version,
+- Only listed fields are kept: from Composer files a package's name,
+  version, type, `install-path` and `extra.installer-name`; from
+  `config.xml` the module name and version; never raw contents (an
+  untrusted server may put anything in them). A synthetic secret canary in
+  every parsed file must not reach the result, a saved report or the AI
+  prompt. The tab escapes every new field (module, version,
   source, advisory, authors, link) as the PR 1 view does.
 
 ### 9.8 Acceptance cases (RED before GREEN)
 
 1. Lock fixtures from PrestaShop 8.2.8's real `composer.lock`:
-   `prestashop/blockwishlist` → module `blockwishlist`;
-   `prestashop/decimal` → library; `prestashop/classic` → not a module
-   (library list); a package with no type, or an `install-path` not under
-   `modules/`, → library; one advisory never counted twice.
-2. Version table §9.3, every row: config only; config ≥ Composer;
-   config < Composer → gap; Composer only with an advisory fixed below
-   the bound → not affected, above → "possibly affected"; installed.json
-   ≠ lock; neither; a cut or invalid installed.json with a readable lock
-   (lock used, gap named).
+   `prestashop/blockwishlist` → module, folder candidate `blockwishlist`;
+   `prestashop/decimal` → library; `prestashop/classic` → library list,
+   not a module; `installed.json` `install-path`
+   `../../modules/blockwishlist` → folder confirmed; a
+   `prestashop-module` with `../../custom-modules/example` or no path →
+   still a module, folder not known, never a library; a package
+   `vendor/pkg` with `extra.installer-name: actual` → candidate `actual`,
+   no advisory of a folder `pkg` given to it; one advisory never counted
+   twice.
+2. Version table §9.3 (review pass 2 cases): snapshot 2.4.9, real folder
+   2.4.8 (not observed), no config.xml, advisory `<= 2.4.8` → no "clean",
+   a gap "current version unknown" and no finding; snapshot 1.0, real
+   2.1, advisory `[2.0, 2.2)`, OSV empty for 1.0 → gap kept, never "none
+   known"; config.xml 2.1 with the same advisory → finding (control); an
+   official module seen without any version → "version unknown, not
+   compared", OSV not asked, never "none known"; a cut or invalid
+   installed.json with a readable lock (lock used for libraries, gap
+   named).
 3. Budget: 25 modules → 20 attempts and a gap; a timeout, a 5xx and a
    redirect each cost one attempt and are gaps; no dynamic page asked;
    OSV calls bounded (1 POST, ≤ 200 GETs, counted by the fake).
