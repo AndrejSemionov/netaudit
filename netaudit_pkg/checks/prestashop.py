@@ -38,7 +38,7 @@ import hashlib
 import ipaddress
 import re
 from datetime import UTC, date, datetime, timedelta
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlsplit
 
 import httpx
 
@@ -208,15 +208,22 @@ def _redirect_target(page: Page | None) -> str | None:
 
 def _address(url: str) -> tuple | None:
     """What makes two URLs the same resource: scheme, host, effective port,
-    path and query; the fragment is the browser's (pass 4)."""
+    the whole path (with its ;parameters - urlsplit keeps them, urlparse
+    would not) and query; the fragment is the browser's. The default port
+    stands in only for no port at all: an explicit port 0 or one out of
+    range is no address to reuse (pass 4, after review)."""
     try:
-        parsed = urlparse(url)
-        port = parsed.port or {'http': 80, 'https': 443}.get(parsed.scheme)
+        parts = urlsplit(url)
+        port = parts.port
     except ValueError:
         return None
-    if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+    if parts.scheme not in ('http', 'https') or not parts.hostname:
         return None
-    return parsed.scheme, parsed.hostname.lower(), port, parsed.path or '/', parsed.query
+    if port is None:
+        port = {'http': 80, 'https': 443}[parts.scheme]
+    elif not 0 < port < 65536:
+        return None
+    return parts.scheme, parts.hostname.lower(), port, parts.path or '/', parts.query
 
 
 def _as_home(page: Page | None, home: Page) -> Page | None:
