@@ -19,6 +19,7 @@ from . import (
     network,  # noqa: F401
     nginx_hardening,  # noqa: F401
     nginx_logs_audit,  # noqa: F401
+    prestashop,  # noqa: F401
     rootkit_check,  # noqa: F401
     server_security,  # noqa: F401
     site,  # noqa: F401

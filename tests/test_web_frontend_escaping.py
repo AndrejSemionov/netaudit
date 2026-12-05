@@ -49,6 +49,7 @@ HTML_WRITERS = {
     'renderTrendUnit': 'escapes',
     'runWordPressCheck': 'escapes',  # renderWordPress(): escDeep() + wordPressHtml() (docs/research/wordpress_audit.md)
     'runLaravelCheck': 'escapes',  # renderLaravel(): escDeep() + laravelHtml() (docs/research/laravel_audit.md)
+    'runPrestaShopCheck': 'escapes',  # renderPrestaShop(): escDeep() + prestaShopHtml() (prestashop_audit.md)
     'runLanAudit': 'escapes',  # renderLan(): escDeep() + lanHtml() (docs/research/network_audit.md)
     'showLanDevice': 'escapes',  # LAN_VIEW: the copy renderLan()/renderResult() escaped once
     'loadLanMerged': 'escapes',  # renderLan(): escDeep() + lanHtml() of the merged view (network_audit.md §13)

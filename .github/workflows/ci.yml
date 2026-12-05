@@ -159,6 +159,36 @@ jobs:
           tail -30 "$RUNNER_TEMP/laravel-stand/lv2.log" || true
           tail -30 "$RUNNER_TEMP/laravel-stand/lv2/storage/logs/laravel.log" || true
 
+  e2e-prestashop:
+    # PrestaShop stand (docs/research/prestashop_audit.md §6, contract PS6):
+    # two 8.2.8 shops from the official image, with and without the
+    # .htaccess rules, the ground truth for prestashop_external. The
+    # passwords are made per run.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+      - name: Install runtime + dev dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
+      - name: Start the PrestaShop stand
+        run: bash tests/e2e_prestashop/setup.sh
+      - name: E2E tests
+        env:
+          NETAUDIT_E2E_PS1: http://127.0.0.1:8101/
+          NETAUDIT_E2E_PS2: http://127.0.0.1:8102/
+        run: python -m pytest tests/e2e_prestashop -v
+      - name: Stand log
+        if: always()
+        run: |
+          docker logs ps1 2>&1 | tail -40
+          docker logs ps2 2>&1 | tail -20
+
   e2e-lan:
     # Network audit stand (docs/research/network_audit.md §10, contract N9):
     # one Docker network is one office segment - a fake MikroTik gateway, an

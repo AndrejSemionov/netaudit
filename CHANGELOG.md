@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- PrestaShop: a new "PrestaShop" tab and the `prestashop_external` check
+  (`netaudit run prestashop_external --url https://shop.example`). It sees
+  a shop the way any visitor does, GET requests only: the exact core
+  version from the shop's cookie name (or a public docs/CHANGELOG.txt),
+  the core's known vulnerabilities from PrestaShop's own advisories on
+  GitHub merged with OSV.dev (OSV alone missed the eighteen advisories of
+  November 2026), whether a newer release of the line is out, a left
+  installer, the back office at /admin/, public copies of the
+  configuration, composer.lock, docs/, logs and .git, PHP errors, the
+  cookie's Secure flag, HTTPS and headers. Advisories that cannot be
+  compared with the version are listed as not checked, never as none. A
+  protection page (Cloudflare and the like) is "blocked", not "not
+  PrestaShop". Nothing is run on the shop: the installer and the admin
+  folder are seen through static files only, since opening the admin login
+  of a 1.7/8 shop renames its folder. The advisory copy is refreshed at
+  most daily and kept next to the database.
 - Network audit: the general advice for one flat network, the router's
   management services, UPnP on the router, SMBv1 and unsigned SMB no longer
   shows RouterOS, PowerShell or Samba lines. It was shown whatever the

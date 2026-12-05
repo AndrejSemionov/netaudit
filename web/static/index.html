@@ -196,6 +196,7 @@
     <button class="tab-btn active" data-tab="audit" onclick="switchTab('audit')" data-i18n="tab.audit">Аудит</button>
     <button class="tab-btn" data-tab="wordpress" onclick="switchTab('wordpress')" data-i18n="tab.wordpress">WordPress</button>
     <button class="tab-btn" data-tab="laravel" onclick="switchTab('laravel')" data-i18n="tab.laravel">Laravel</button>
+    <button class="tab-btn" data-tab="prestashop" onclick="switchTab('prestashop')" data-i18n="tab.prestashop">PrestaShop</button>
     <button class="tab-btn" data-tab="lan" onclick="switchTab('lan')" data-i18n="tab.lan">Аудит сети</button>
     <button class="tab-btn" data-tab="trends" onclick="switchTab('trends')" data-i18n="tab.trends">Динамика</button>
     <button class="tab-btn" data-tab="settings" onclick="switchTab('settings')" data-i18n="tab.settings">Настройки</button>
@@ -288,6 +289,22 @@
       <p class="hint" data-i18n="lv.server_hint">Версии, .env и права файлов на самом сервере — проверка «Laravel на сервере (SSH)» во вкладке «Аудит», раздел Laravel.</p>
     </div>
     <div id="lvResult"></div>
+  </div>
+</div>
+
+<div class="tab-page" id="tab-prestashop">
+  <div class="settings-wrap" style="max-width:900px">
+    <div class="settings-group">
+      <h2 data-i18n="ps.title">Проверка магазина на PrestaShop</h2>
+      <p class="hint" data-i18n="ps.hint">Только то, что видит любой посетитель: точная версия PrestaShop по cookie магазина, известные уязвимости ядра, оставленный установщик, админка по адресу /admin/, открытые копии настроек, файлы проекта, журналы и .git, HTTPS. Только GET-запросы, без входа; на магазине ничего не запускается и не меняется.</p>
+      <label for="psUrl" class="hint" data-i18n="ps.address">Адрес магазина</label>
+      <div class="wp-form">
+        <input id="psUrl" type="text" placeholder="myshop.com" list="savedTargets" onkeydown="if (event.key === 'Enter') runPrestaShopCheck()">
+        <button id="psBtn" onclick="runPrestaShopCheck()" data-i18n="ps.check">Проверить</button>
+      </div>
+      <div class="status" id="psStatus"></div>
+    </div>
+    <div id="psResult"></div>
   </div>
 </div>
 
@@ -1003,7 +1020,7 @@ async function loadChecks() {
 function renderCheckList() {
   const byCat = {};
   CHECKS.forEach(c => { (byCat[c.category] ||= []).push(c); });
-  const catNames = { network: t('cat.network'), site: t('cat.site'), security: t('cat.security'), performance: t('cat.performance'), server: t('cat.server'), capture: t('cat.capture'), hardening: t('cat.hardening'), wordpress: t('cat.wordpress'), laravel: t('cat.laravel'), lan: t('cat.lan') };
+  const catNames = { network: t('cat.network'), site: t('cat.site'), security: t('cat.security'), performance: t('cat.performance'), server: t('cat.server'), capture: t('cat.capture'), hardening: t('cat.hardening'), wordpress: t('cat.wordpress'), laravel: t('cat.laravel'), prestashop: t('cat.prestashop'), lan: t('cat.lan') };
 
   const container = document.getElementById('checkList');
   container.innerHTML = '';
@@ -1441,6 +1458,7 @@ function renderResult(id, r, canvasId) {
   // the same view as the WordPress tab; r is already the escaped display copy
   if (id === 'wordpress_external') return { html: wordPressHtml(r) };
   if (id === 'laravel_external') return { html: laravelHtml(r) };
+  if (id === 'prestashop_external') return { html: prestaShopHtml(r) };
   if (id === 'lan_audit') { LAN_VIEW = r; return { html: lanHtml(r) }; }
   if (id === 'laravel_server') return { html: laravelServerHtml(r) };
   if (r.error) return { html: `<span class="pill bad">${t('run.error')}</span> <span class="timing">${r.error}</span>` };
@@ -2135,6 +2153,113 @@ async function runLaravelCheck() {
       if (result) {
         status.textContent = '';
         out.innerHTML = renderLaravel(result);
+      } else {
+        status.textContent = t('run.error') + ': ' + (ev.message || t('run.unknown'));
+      }
+    }
+  };
+}
+
+// ---- PrestaShop (docs/research/prestashop_audit.md §5, contract PS1) ----
+// One view of a prestashop_external result for the PrestaShop tab and the
+// Audit tab, built like laravelHtml(); it takes the escaped display copy.
+// Common words (score, statuses, severities) are the WordPress tab's.
+const PS_VERDICT_PILL = { ok: 'ok', warn: 'warn', danger: 'bad', incomplete: 'warn', not_prestashop: 'warn', unreachable: 'bad', blocked: 'warn' };
+
+function prestaShopHtml(r) {
+  const verdict = Object.hasOwn(PS_VERDICT_PILL, r.verdict) ? r.verdict : 'unreachable';
+  const pillClass = PS_VERDICT_PILL[verdict];
+  const checked = Array.isArray(r.checked) ? r.checked : [];
+  let head = '';
+  if (r.score && Number.isFinite(r.score.value)) {
+    const value = Math.round(r.score.value);
+    // the colour and the word say the same, as on the WordPress tab (USER 2026-11-22)
+    const grade = value >= 80 ? 'good' : value >= 50 ? 'medium' : 'bad';
+    const scoreClass = { good: 'ok', medium: 'warn', bad: 'bad' }[grade];
+    head = `<div><div class="timing">${t('wp.score')}</div><div class="wp-score ${scoreClass}">${value}<small>/100</small></div>
+      <span class="pill ${scoreClass}">${t('wp.grade.' + grade)}</span></div>`;
+  }
+  const gaps = r.score && Array.isArray(r.score.not_checked) ? r.score.not_checked : [];
+  let version = '—';
+  if (r.prestashop) {
+    const core = r.core || {};
+    if (!core.version) version = t('ps.version_hidden');
+    else {
+      const newer = core.newer_patch ? ` <span class="timing">(${t('ps.newer_patch')} ${core.newer_patch})</span>` : '';
+      version = `PrestaShop ${core.version}${newer} <span class="timing">${t('ps.version_source')}: ${core.source || ''}</span>`;
+    }
+  }
+  const cert = r.certificate ? `${r.certificate.not_after} (${r.certificate.days_left} ${t('wp.days')})` : '—';
+  let html = `<div class="card"><div class="wp-head">${head}<div>
+      <h2><span class="pill ${pillClass}">${t('ps.verdict.' + verdict)}</span></h2>
+      ${gaps.length ? `<div class="timing">${t('wp.score_partial')}: ${gaps.map(g => t('ps.item.' + g)).join(', ')}</div>` : ''}
+      ${r.error ? `<p class="timing">${r.error}</p>` : ''}
+      ${r.protection ? `<p class="timing">${r.protection}</p>` : ''}
+      <div class="wp-facts"><div><span>${t('ps.address')}</span>${r.url || ''}</div>
+        <div><span>PrestaShop</span>${version}</div><div><span>${t('ps.item.certificate')}</span>${cert}</div></div>
+      ${r.detected_by ? `<div class="timing">${t('ps.detected_by')}: ${r.detected_by}</div>` : ''}
+    </div></div></div>`;
+  const findings = (r.findings || []).filter(f => f.severity !== 'ok');
+  if (findings.length) {
+    html += `<div class="card"><h2>${t('wp.findings')}: ${findings.length}</h2>` + findings.map(f => {
+      const pillClass = WP_SEVERITY_PILL[f.severity] || '';
+      return `<div class="wp-finding"><span class="pill ${pillClass}">${t('wp.sev.' + f.severity)}</span> <b>${f.title}</b>
+        ${f.detail ? `<div class="timing">${f.detail}</div>` : ''}
+        ${f.recommendation ? `<div>${t('wp.fix')}: ${f.recommendation}</div>` : ''}
+        ${f.link ? `<div><a href="${f.link}" target="_blank" rel="noopener noreferrer">${t('ps.vuln_record')}</a></div>` : ''}</div>`;
+    }).join('') + '</div>';
+  }
+  for (const [status, title] of [['not_checked', t('wp.not_checked')], ['ok', t('wp.fine')]]) {
+    const items = checked.filter(c => c.status === status);
+    if (!items.length) continue;
+    const pillClass = WP_STATUS_PILL[status];
+    html += `<div class="card"><h2>${title}: ${items.length}</h2><div class="wp-checks">` + items.map(c =>
+      `<div><span class="pill ${pillClass}">${t('wp.status.' + status)}</span> ${t('ps.item.' + c.item)}
+        <div class="timing">${c.detail || ''}</div></div>`).join('') + '</div></div>';
+  }
+  if (r.vuln_data) {
+    const notices = (r.vuln_data.notices || []).map(n =>
+      `<details><summary>${n.notice}</summary><p class="timing">${n.license} ${n.license_url}</p></details>`).join('');
+    html += `<div class="card"><p class="timing">${t('ps.vuln_source')}: ${r.vuln_data.source} ${r.vuln_data.fetched || ''}</p>${notices}</div>`;
+  }
+  return html;
+}
+
+function renderPrestaShop(r) {
+  r = escDeep(r);
+  return prestaShopHtml(r);
+}
+
+async function runPrestaShopCheck() {
+  const status = document.getElementById('psStatus');
+  const out = document.getElementById('psResult');
+  const btn = document.getElementById('psBtn');
+  let url = document.getElementById('psUrl').value.trim();
+  if (!url) { status.textContent = t('ps.empty'); return; }
+  if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+  btn.disabled = true;
+  out.textContent = '';
+  status.textContent = t('ps.running');
+  const res = await fetch('/api/stream/start', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ checks: [{ id: 'prestashop_external', params: { url } }] })
+  });
+  const started = await res.json().catch(() => ({}));
+  if (!res.ok || !started.task_id) {
+    btn.disabled = false;
+    status.textContent = t('run.error') + ': ' + (started.detail || t('run.unknown'));
+    return;
+  }
+  const es = new EventSource('/api/stream/' + started.task_id);
+  es.onmessage = (e) => {
+    const ev = JSON.parse(e.data);
+    if (ev.type === 'all_done' || ev.type === 'stopped' || ev.type === 'error') {
+      es.close();
+      btn.disabled = false;
+      const result = ev.report && ev.report.results && ev.report.results.prestashop_external;
+      if (result) {
+        status.textContent = '';
+        out.innerHTML = renderPrestaShop(result);
       } else {
         status.textContent = t('run.error') + ': ' + (ev.message || t('run.unknown'));
       }
