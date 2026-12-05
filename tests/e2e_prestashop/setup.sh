@@ -50,17 +50,28 @@ for port in 8101 8102; do
   [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/")" = 200 ]
 done
 
-# what the release ships (research §3.2-§3.4: docs/ and composer.lock kept)
+# what the release ships (research §3.2-§3.4: docs/ and composer.lock kept;
+# seen in the first CI run of this stand)
 for site in ps1 ps2; do
   docker exec "$site" test -f /var/www/html/docs/CHANGELOG.txt
   docker exec "$site" test -f /var/www/html/composer.lock
   docker exec "$site" sh -c 'ls -d /var/www/html/admin* /var/www/html/install* 2>/dev/null || true'
 done
 
-# ps2 keeps an installer: the image's own copy, or ps1's (the same release)
+# ps2 gets the installer back: the image's entrypoint removes install/ after
+# its automatic installation, so it is taken from the image's own unpacked
+# release (a container of the same image whose entrypoint is never run),
+# never from an installed shop
 if ! docker exec ps2 test -d /var/www/html/install; then
-  docker exec ps1 test -d /var/www/html/install
-  docker cp ps1:/var/www/html/install - | docker cp - ps2:/var/www/html/
+  css=$(docker run --rm --entrypoint sh "$PS_IMAGE" -c \
+    'find /tmp /var/www -path "*/install/theme/view.css" 2>/dev/null | head -1')
+  echo "installer in the image: ${css:-none}"
+  [ -n "$css" ]
+  src=${css%/theme/view.css}
+  docker create --name psfresh --entrypoint sh "$PS_IMAGE" >/dev/null
+  docker cp "psfresh:$src" - | docker cp - ps2:/var/www/html/
+  docker rm psfresh >/dev/null
+  [ "$(basename "$src")" = install ] || docker exec ps2 mv "/var/www/html/$(basename "$src")" /var/www/html/install
 fi
 docker exec ps2 test -f /var/www/html/install/theme/view.css
 docker exec ps2 test -f /var/www/html/admin/filemanager/css/style.css
