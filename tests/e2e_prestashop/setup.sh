@@ -8,7 +8,9 @@
 #       installer and the admin folder left as they come, a backup copy of
 #       app/config/parameters.php, a .git folder
 # Both are reached by IP address, so the version cookie's domain part is
-# empty (Cookie::getDomain). Passwords are made per run and masked.
+# empty (Cookie::getDomain). Passwords are made per run and masked; the
+# databases are created empty here, so the image is not asked to drop them
+# (PS_ERASE_DB drops ps1 and its installer then finds no database).
 set -euo pipefail
 
 PS_IMAGE=prestashop/prestashop:8.2.8-apache
@@ -16,6 +18,8 @@ DB_IMAGE=mariadb:11.4
 DB_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')
 ADMIN_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')
 echo "::add-mask::$DB_PASSWORD"
+# PHP stack traces in the stand log cut arguments to 15 characters: mask that part too
+echo "::add-mask::${DB_PASSWORD:0:15}"
 echo "::add-mask::$ADMIN_PASSWORD"
 [ -n "${GITHUB_ENV:-}" ] && echo "NETAUDIT_E2E_PS_SECRET=$DB_PASSWORD" >> "$GITHUB_ENV"
 
@@ -35,7 +39,7 @@ for site in ps1 ps2; do
   docker run -d --name "$site" --network psnet -p "127.0.0.1:$port:80" \
     -e PS_INSTALL_AUTO=1 -e PS_DOMAIN="127.0.0.1:$port" -e PS_FOLDER_ADMIN="$admin" \
     -e DB_SERVER=psdb -e DB_USER=ps -e DB_PASSWD="$DB_PASSWORD" -e DB_NAME="$site" -e DB_PREFIX=ps_ \
-    -e ADMIN_MAIL=e2e@example.test -e ADMIN_PASSWD="$ADMIN_PASSWORD" -e PS_ERASE_DB=1 "$PS_IMAGE"
+    -e ADMIN_MAIL=e2e@example.test -e ADMIN_PASSWD="$ADMIN_PASSWORD" "$PS_IMAGE"
 done
 
 for port in 8101 8102; do
