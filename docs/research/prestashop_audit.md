@@ -545,3 +545,142 @@ Questions for USER, with the recommended answer first:
 4. Live check. Recommended: the CI stand only; USER tries the tab on own
    shops after merge. Alternative: name a shop you own and allow about 40
    GET requests now.
+
+## 9. PR 2 design: modules and libraries (USER 2026-12-05)
+
+USER: «PR 2: модули», and «Да, в PR 2» to checking the libraries of a
+public `vendor/composer/installed.json` or `composer.lock` too. Scope:
+PS4 (§3.3, §8) plus those libraries. Base: `main` @ `6072fac` (PR 1
+merged). Marks as at the top: FACT / HYPOTHESIS / UNKNOWN.
+
+### 9.1 Which modules a shop shows
+
+- Names from the home page already read (no new request): asset paths
+  `/modules/<name>/…` and module front controllers `/module/<name>/…` or
+  `?fc=module&module=<name>`. Names are lowercased, kept only when they
+  match `[a-z0-9_]{1,64}`, at most 40.
+- Evidence (one GET of the home page of the shop USER named, 2026-12-05):
+  12 module folders in asset paths and 3 more through front controllers
+  [FACT]; all of them third-party but `blockreassurance`. The page was
+  261 KB, read to the 256 KB cap: modules named after the cap are not
+  seen [FACT].
+- Limits: "Smart cache for CSS/JS" bundles assets under
+  `/themes/<theme>/assets/cache/` and hides their folders [HYPOTHESIS,
+  PrestaShop setting]; only the home page is read; checkout and payment
+  modules seldom show there. The item says "modules visible on the home
+  page", never "the shop's modules".
+
+### 9.2 Versions, only from files public by mistake
+
+1. **`vendor/composer/installed.json` or `composer.lock`** (PR 1 already
+   probes them; open on the shop USER named [FACT, PR 1 run]). Read up to
+   4 MB like Laravel's L3 (`laravel.INVENTORY_MAX_BODY`; that shop's file
+   names 155 packages) through `laravel_data.lock_packages` - names and
+   versions in Composer's format only, the rest a gap. A package
+   `prestashop/<name>` is the module `<name>`, said as "version shipped
+   with the core": a module updated later from the back office is not
+   reflected [HYPOTHESIS]. installed.json wins over the lock, as in L3.
+2. **`/modules/<name>/config.xml`** for a module seen on the page and not
+   versioned by (1): at most 20 GETs, one at a time like every probe. It
+   counts only when it is PrestaShop's module XML naming that same module
+   (`<module>` with `<name><![CDATA[<name>]]>`); the `<version>` CDATA is
+   read by a bounded regex, never by an XML parser (untrusted input).
+   Said as "config.xml (written when the back office lists modules; may
+   be older than the code)" [HYPOTHESIS]. Apache denies it
+   (`modules/.htaccess` [FACT]), so it answers mostly on nginx without the
+   rules.
+3. Two sources that disagree for one module → that module is "not
+   judged" (both versions named), never one picked.
+
+### 9.3 Vulnerability data
+
+- **Official modules and libraries**: OSV.dev, Packagist, through
+  `laravel_data.vulnerabilities` (strict batch reading, fixed version of
+  the range the version is in) [FACT: `prestashop/blockwishlist 2.1.0` →
+  CVE-2022-31101, §2.2; on the shop USER named 155 packages, 98 records
+  in 11 packages, 2026-12-05]. OSV can lag the projects' own advisories
+  (FINDINGS 2026-11-30): "none known" says "in OSV.dev".
+- **Third-party modules: Friends of Presta**, the repository archive
+  `codeload.github.com/friends-of-presta/security-advisories/tar.gz/refs/heads/main`
+  (one GET, 313 KB, 231 advisories on 2026-12-05 [FACT]), refreshed at
+  most daily into a copy next to the database, with the rules of the
+  PrestaShop copy (0600, a temporary file moved into place, kept up to 7
+  days, an hour's pause after a failure, a new copy with fewer than half
+  the records refused).
+  - Read in memory with `tarfile`: only regular members
+    `<top>/_posts/*.md`, each at most 64 KB, at most 2000 of them; links,
+    devices and anything outside `_posts/` are skipped; nothing is
+    extracted to disk.
+  - Kept per advisory: category (only `module` / `modules`; `core` and
+    `dependancies` are covered by §2.1), the module (first token of
+    `* **Product**:`, lowercased), the version ranges, CVE, severity word
+    (front matter `severity: "high (7.5)"`), title, and the link to the
+    file on GitHub (`github.com/friends-of-presta/security-advisories/blob/main/_posts/<file>`).
+  - Product is a display name in some advisories (`SmartBlog`,
+    `NdkAdvancedCustomizationFields` [FACT]): it then matches no folder -
+    a coverage limit, said in the notice.
+  - `* **Impacted release**:` grammar (§2.3: 185 of 231 parse [FACT]):
+    `<` or `<=` X; `>` or `>=` A, then `and` / `,` / `&`, then `<` or `<=`
+    B; an optional trailing `(…)` note; "All versions…" → every version.
+    Anything else → "ambiguous: check by hand", never "not affected".
+  - On the shop USER named, one visible module has an advisory:
+    `facebookconversiontrackingplus` `<= 2.4.8` (2.4.9 fixed), high
+    [FACT, 2026-12-05]; its version is not visible from outside.
+
+### 9.4 Terms of the Friends of Presta data (settled before PR 2, §2.3)
+
+- Each advisory is CC BY-SA 4.0 (`_posts/LICENSE`; the `license` field of
+  `search.json`: "This advisory and patch is licensed under
+  https://creativecommons.org/licenses/by-sa/4.0/") [FACT]; the archive
+  is served by GitHub for a public repository.
+- What NetAudit keeps and shows: the facts above (module, ranges, CVE,
+  severity), the advisory's title and its link - not the advisory text.
+  Each finding carries the link; the report's notices say "Security
+  advisories by Friends of Presta (friendsofpresta.org), CC BY-SA 4.0,
+  link to the licence; shortened to module, versions, CVE and severity" -
+  the attribution, licence notice and indication of changes of the
+  licence's §3(a). The local copy is the operator's cache; NetAudit does
+  not publish it.
+- This is how we read the licence, not a legal verdict (review pass 1).
+
+### 9.5 Result
+
+- `PS-VULN-002:<module>:<id>` - a module advisory matched by a known
+  version (id: OSV's GHSA, or Friends of Presta's CVE, else the file
+  name); severity from the source (Friends of Presta's word; a missing
+  one → medium); detail: the version, its source, "by version number,
+  not tested on the shop".
+- `PS-LIB-001:<package>:<id>` - a library advisory (OSV), the version "as
+  installed" or "as locked".
+- A module seen, its version not visible, with an advisory (any range,
+  "all versions" included): **not a finding and not in the score** - the
+  item `module_vulns` lists it as "possibly affected - check the version
+  on the server" (USER 2026-11-30, §8 question 3).
+- Items: `modules` (names seen, versions found and their sources),
+  `module_vulns`, `module_gaps` (ambiguous ranges, unanswered packages, a
+  failed Friends of Presta copy), `libraries`, `library_gaps`. A failed
+  data source is "not checked", never "none known".
+- The tab: a modules table (module, version, source, advisories) and the
+  notices of OSV, the GitHub Advisory Database and Friends of Presta.
+
+### 9.6 Requests
+
+To the shop: at most 20 more GETs (`config.xml`), and the two Composer
+files read with a 4 MB cap instead of 256 KB. Elsewhere: one archive GET
+to GitHub a day, one OSV batch per check. Nothing about the shop leaves
+NetAudit but package names and versions in the OSV batch (as Laravel).
+
+### 9.7 Tests and stand
+
+- Unit, no network: Friends of Presta posts (trimmed real examples of
+  each range form, a display-name product, "all versions", broken ones)
+  packed into a tar in the test; unsafe members (a link, `../`, an
+  oversize file, a non-`_posts` file) ignored; the copy's refresh,
+  failure, staleness and plausibility; module names from asset paths and
+  front controllers (sanitised, capped); versions from installed.json /
+  lock / config.xml and their disagreement; OSV through faked
+  `laravel_data.vulnerabilities`; the unknown-version item not counted;
+  notices and links.
+- E2E (ps2, no rules): installed.json is public → official modules and
+  libraries get versions "shipped"; whether config.xml exists on a fresh
+  8.2.8 install: UNKNOWN, seen in CI.
