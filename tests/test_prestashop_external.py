@@ -651,3 +651,30 @@ def test_an_exact_hop_of_the_home_page_but_not_another_query_of_it(monkeypatch):
     result = run()
     assert [c['status'] for c in _items(result, 'git_config')] == ['ok']
     assert [c['status'] for c in _items(result, 'changelog')] == ['not_checked']
+
+
+# --- after pass 4 (USER «Разрешить»): the path keeps its ;parameters, an explicit port is not the default ----
+
+@pytest.mark.parametrize('location', [f'https://{HOST}/;download=config', '/;download=config', f'https://{HOST}:0/',
+                                      f'https://{HOST}:99999/'])
+def test_a_semicolon_or_an_odd_port_is_not_the_home_page(monkeypatch, location):
+    pages = {BASE + 'app/config/parameters.php.bak': (302, {'Location': location}, '')}
+    requested = _site(monkeypatch, pages, cookies=[ps_cookie('9.2.1')])
+    result = run()
+    assert requested.count(BASE) == 1
+    assert not any(';download' in u or ':0/' in u or ':99999' in u for u in requested)
+    assert [c['status'] for c in _items(result, 'config_files')] == ['not_checked']
+
+
+def test_an_exact_semicolon_address_read_is_reused_and_a_different_one_is_not(monkeypatch):
+    pages = {BASE: (302, {'Location': '/;lang=en'}, '', [ps_cookie('9.2.1')]),
+             BASE + ';lang=en': (200, HOME_HEADERS, HOME, []),
+             BASE + '.git/config': (302, {'Location': '/;lang=en'}, ''),
+             BASE + 'composer.lock': (302, {'Location': '/'}, ''),
+             BASE + 'docs/CHANGELOG.txt': (302, {'Location': '/;lang=fr'}, '')}
+    requested = _site(monkeypatch, pages)
+    result = run()
+    assert [c['status'] for c in _items(result, 'git_config')] == ['ok']        # the final address read
+    assert [c['status'] for c in _items(result, 'project_files')] == ['ok']     # a hop read on the way
+    assert [c['status'] for c in _items(result, 'changelog')] == ['not_checked']
+    assert BASE + ';lang=fr' not in requested
