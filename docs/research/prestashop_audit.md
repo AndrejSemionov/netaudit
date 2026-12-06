@@ -545,3 +545,255 @@ Questions for USER, with the recommended answer first:
 4. Live check. Recommended: the CI stand only; USER tries the tab on own
    shops after merge. Alternative: name a shop you own and allow about 40
    GET requests now.
+
+## 9. PR 2 design: modules and libraries (USER 2026-12-05)
+
+USER: «PR 2: модули», and «Да, в PR 2» to checking the libraries of a
+public `vendor/composer/installed.json` or `composer.lock` too. Scope:
+PS4 (§3.3, §8) plus those libraries. Base: `main` @ `6072fac` (PR 1
+merged). Marks as at the top: FACT / HYPOTHESIS / UNKNOWN. Revision 2
+after GPT/Codex review pass 1 of this section (R1-R4); revision 3 after
+pass 2 (R1, R2 residuals): §9.2, §9.3, §9.7, §9.8.
+
+### 9.1 Which modules a shop shows
+
+- Names from the home page already read (no new request): asset paths
+  `/modules/<name>/…` and module front controllers `/module/<name>/…` or
+  `?fc=module&module=<name>`. Names are lowercased, kept only when they
+  match `[a-z0-9_]{1,64}`, at most 40.
+- Evidence (one GET of the home page of the shop USER named, 2026-12-05):
+  12 module folders in asset paths and 3 more through front controllers
+  [FACT]; all of them third-party but `blockreassurance`. The page was
+  261 KB, read to the 256 KB cap: modules named after the cap are not
+  seen [FACT].
+- Limits, each also a machine `module_gaps` item (§9.5): the home page cut
+  at the body cap; more than 40 names; "Smart cache for CSS/JS" bundles
+  assets under `/themes/<theme>/assets/cache/` and hides their folders
+  [HYPOTHESIS, PrestaShop setting]; only the home page is read.
+
+### 9.2 Composer packages: what is a module (review R1)
+
+- A Composer package is a **module only when its `type` is
+  `prestashop-module`** [FACT: PrestaShop 8.2.8's `composer.lock` has 72
+  `prestashop/*` packages: 66 `prestashop-module`, 4 `library`
+  (`autoload`, `circuit-breaker`, `decimal`, `laminas-code-lts`), 1
+  `prestashop-theme` (`classic`), 1 `bundle` (`translationtools-bundle`)].
+  The vendor name decides nothing.
+- **The type and the folder are two separate facts** (review pass 2 R1).
+  A `prestashop-module` stays a module whatever is known of its folder.
+  Its folder is **confirmed** only by `install-path` of `installed.json`
+  (Composer 2), read relative to `vendor/composer/` and accepted only in
+  the form `../../modules/<folder>` (one plain folder name); anything else
+  leaves the folder unknown. From `composer.lock` the folder is only a
+  **candidate**: the package's own `extra.installer-name` when given, else
+  the name after the vendor (composer/installers: `installer-name` and the
+  root `installer-paths` come before the default `modules/{$name}/`
+  [FACT: `BaseInstaller::getInstallPath`, `PrestashopInstaller.php`]; the
+  root `composer.json` is not read - the release removes it [FACT:
+  `ReleaseCreator` patterns] - so a root override stays unknown). A
+  candidate is confirmed when that folder is seen on the page (§9.1) or
+  its `config.xml` names the same module.
+- A module whose folder is not confirmed: no `config.xml` is asked for it
+  and no Friends of Presta record is joined to it (both are keyed by the
+  folder); it is a `module_gaps` item "folder not known". It never falls
+  back to the library rules.
+- Every other type (`library`, `bundle`, `prestashop-theme`, a missing
+  type) is a **library**. One package is one thing: a module is never
+  also judged as a library, so an advisory counts once.
+- `laravel_data.lock_packages` keeps only name and version; PR 2 reads
+  the same files with its own reader that keeps `type` and
+  `install-path`, reusing `laravel_data`'s format checks for names and
+  versions (a value not in Composer's format is a gap). Laravel's reader
+  is not changed.
+
+### 9.3 Which version is used (review R2, pass 2 residual)
+
+What each source is - no inference from what is not observed:
+- `installed.json` / `composer.lock` describe the release's Composer
+  install: for a **library** in `vendor/` that is the installed version
+  (Laravel's L3 rule); for a **module** it is a **shipped snapshot** only.
+  A module's folder can be replaced from the back office, by hand or from
+  a backup, so the snapshot is neither the current version nor a bound
+  of it (review pass 2: no "no downgrade" assumption).
+- `/modules/<folder>/config.xml` is a file of the module's own folder,
+  written when the back office lists the modules [HYPOTHESIS]: its version
+  is the **declared** one (like the cookie of §3.2) - it can be stale, and
+  is said so. It is the only source of a module's version that is used to
+  judge.
+- OSV is asked by exact version: its answer is about that version only,
+  never a catalogue of the package's other versions [FACT: OSV `query`
+  and `querybatch` take a version; review pass 2 probe]. Friends of
+  Presta records carry their ranges, so they can be compared with any
+  version or listed for an unknown one.
+
+**Libraries** (Laravel's L3 rule, unchanged): `installed.json` first,
+else `composer.lock` (said "locked"); different versions in the two →
+`installed.json`, said so; a file cut at 4 MB or not in Composer's shape
+is not read and is a gap. The version is known: OSV matches are findings
+(`PS-LIB-001`), "none known in OSV.dev" otherwise.
+
+**Modules**:
+
+| What was read for the module (folder confirmed, §9.2) | Version used | Advisories |
+|---|---|---|
+| `config.xml` of the folder, valid for that module | declared (config.xml); the shipped snapshot, if any, is named beside it, not compared | OSV and Friends of Presta matches → findings `PS-VULN-002`; none → "none known for the declared version" |
+| Composer snapshot only | **unknown** | OSV for the snapshot version and Friends of Presta records that cover it → "possibly affected - the shipped version X has it; check the installed version on the server" items; plus a `module_gaps` item "current version unknown" **always**, an empty OSV answer included |
+| neither (seen on the page only) | unknown | Friends of Presta records of the folder → "possibly affected" items; OSV is not asked (no version); a `module_gaps` item "version unknown, not compared" |
+| folder not confirmed | unknown | as the row above for OSV-by-snapshot only; no Friends of Presta join; `module_gaps` "folder not known" |
+| a source cut, invalid or refused | that source is not used | a `module_gaps` item names it |
+
+A module is never "none known" or "not affected" unless its `config.xml`
+was read; "possibly affected" items are never findings and never in the
+score (USER §8 question 3).
+
+### 9.4 Requests and their budget (review R3)
+
+- `config.xml` is asked for the modules whose folder is seen on the page
+  or confirmed by `install-path` (seen ones first, in the page's order) -
+  it is the only source that gives a module a version (§9.3). A **budget of 20 HTTP attempts** in all, counted per
+  request sent: no retry and no redirect followed for these probes (a
+  redirect, a timeout or a 5xx is a gap and costs its attempt); when the
+  budget is spent, the modules left are a `module_gaps` item and the
+  score is incomplete. The rule of PR 1 stays: no probe leads to a
+  dynamic page.
+- `installed.json` and `composer.lock` are the PR 1 probes, read with a
+  4 MB cap instead of 256 KB: no new request.
+- OSV.dev (one batch for modules and libraries together, at most 500
+  packages; then at most 100 advisory records read in full, each GET
+  tried twice on a transport error - `laravel_data`): at most 1 POST and
+  200 GETs a check, plus the core's own OSV query of PR 1. Records past
+  100 are still reported by id; packages past 500 are a gap.
+- Friends of Presta: one GET of the archive a day (§9.5), none per check.
+- Nothing about the shop leaves NetAudit but package names and versions
+  in the OSV batch, as in Laravel.
+
+### 9.5 Vulnerability data
+
+- **Official modules and libraries**: OSV.dev, Packagist, through
+  `laravel_data.vulnerabilities` [FACT: `prestashop/blockwishlist 2.1.0`
+  → CVE-2022-31101, §2.2; on the shop USER named, 155 packages, 98
+  records in 11 packages, 2026-12-05]. OSV can lag the projects' own
+  advisories (FINDINGS 2026-11-30): "none known" says "in OSV.dev".
+- **Third-party modules: Friends of Presta**, the repository archive
+  `codeload.github.com/friends-of-presta/security-advisories/tar.gz/refs/heads/main`
+  (313 KB, 231 advisories on 2026-12-05 [FACT]), at most once a day into a
+  copy next to the database, with the PrestaShop copy's rules (0600, a
+  temporary file moved into place, kept up to 7 days, an hour's pause
+  after a failure, a new copy with fewer than half the records refused).
+- Reading the archive (review, additions): at most 2 MB compressed, 16 MB
+  decompressed in all, 5000 tar headers, 20 seconds; only regular members
+  `<top>/_posts/*.md` of at most 64 KB are read, at most 2000; links,
+  devices, absolute or `..` names and other files are skipped; nothing is
+  extracted to disk. A limit reached is a failed refresh: the previous
+  copy is kept, never "none known".
+- Kept per advisory: category, module (first token of `* **Product**:`,
+  lowercased), version ranges (grammar below), CVE, severity word (front
+  matter `severity: "high (7.5)"`), title, **authors** (front matter
+  `author:` list, every name), and the link to the file on GitHub
+  (`github.com/friends-of-presta/security-advisories/blob/main/_posts/<file>`).
+- Coverage limits, said in the notice: only `module`/`modules`
+  advisories are matched to folders; a `core` or `dependancies` one is
+  not, even when it is about a module (`2025-01-22-ps_contactinfo.md`:
+  category `core`, Product `PrestaShop`, about `ps_contactinfo` [FACT]) -
+  official modules have their own OSV path. A Product written as a
+  display name that does not lowercase to the folder matches nothing
+  (`NdkAdvancedCustomizationFields` vs `ndk_advanced_custom_fields`
+  [FACT]); aliases are not guessed.
+- `* **Impacted release**:` grammar (§2.3: 185 of 231 parse [FACT]):
+  `<` or `<=` X; `>` or `>=` A, then `and` / `,` / `&`, then `<` or `<=`
+  B; an optional trailing `(…)` note; "All versions…" → every version.
+  Anything else is "ambiguous: check by hand", never "not affected", and
+  makes the module's item a gap.
+- On the shop USER named, one visible module has an advisory:
+  `facebookconversiontrackingplus` `<= 2.4.8` (2.4.9 fixed), high, by
+  TouchWeb.fr, 202 ecommerce.com and Friends-Of-Presta.org [FACT,
+  2026-12-05]; its version is not visible from outside.
+
+### 9.6 Terms of the Friends of Presta data (review R4)
+
+- Each advisory is CC BY-SA 4.0 (`_posts/LICENSE`; the `license` field of
+  `search.json`) [FACT].
+- What NetAudit keeps is **Friends of Presta-derived data**: per advisory
+  its facts (module, ranges, CVE, severity), its title and its authors.
+  That data, in the local copy and wherever it is shown (findings,
+  "possibly affected" items, notices, saved reports, exports), stays
+  under **CC BY-SA 4.0**, marked so; nothing else of NetAudit's (code,
+  other data, the rest of a report) is said to be under it, and nothing
+  is claimed beyond that.
+- Attribution (licence §3(a)(1)): each item or finding from it names the
+  advisory's authors as given, links the advisory, and the report's
+  notice says "Security advisories by Friends of Presta and the authors
+  named with each item, CC BY-SA 4.0 (link); shortened to module,
+  versions, CVE, severity, title and authors" - the creators, the
+  licence notice and the indication of changes. The notice is present
+  whenever any Friends of Presta item is, scored or not.
+- ShareAlike (§3(b)): the shortened records are adapted material; when a
+  report holding them is passed on, they go with this same licence notice
+  (they are not relicensed). The copy itself is the operator's cache and
+  is not published by NetAudit.
+- This is how we read the licence, not a legal verdict (review pass 1).
+
+### 9.7 Result
+
+- `PS-VULN-002:<module>:<id>` - a module advisory for a known version
+  (§9.3) (id: OSV's GHSA, or Friends of Presta's CVE, else the file
+  name); severity from the source (Friends of Presta's word; none →
+  medium); detail: version, its source, "by version number, not tested on
+  the shop"; for Friends of Presta also the authors and the licence mark.
+- `PS-LIB-001:<package>:<id>` - a library advisory (OSV), the version "as
+  installed" or "as locked". One package gets one of the two ids, never
+  both (§9.2).
+- "Possibly affected - check the version on the server": a checked item
+  in `module_vulns`, never a finding, never in the score (§9.3 table).
+- Items: `modules` (names seen, versions and their sources), `module_vulns`,
+  `module_gaps` (cut home page, the 40-name and 20-attempt limits, cut or
+  invalid Composer files or config.xml, contradicting sources, ambiguous
+  ranges, unanswered packages, a failed Friends of Presta copy),
+  `libraries`, `library_gaps`. Every gap is `not_checked`, so the score
+  says it is incomplete; a failed data source is never "none known".
+- Only listed fields are kept: from Composer files a package's name,
+  version, type, `install-path` and `extra.installer-name`; from
+  `config.xml` the module name and version; never raw contents (an
+  untrusted server may put anything in them). A synthetic secret canary in
+  every parsed file must not reach the result, a saved report or the AI
+  prompt. The tab escapes every new field (module, version,
+  source, advisory, authors, link) as the PR 1 view does.
+
+### 9.8 Acceptance cases (RED before GREEN)
+
+1. Lock fixtures from PrestaShop 8.2.8's real `composer.lock`:
+   `prestashop/blockwishlist` → module, folder candidate `blockwishlist`;
+   `prestashop/decimal` → library; `prestashop/classic` → library list,
+   not a module; `installed.json` `install-path`
+   `../../modules/blockwishlist` → folder confirmed; a
+   `prestashop-module` with `../../custom-modules/example` or no path →
+   still a module, folder not known, never a library; a package
+   `vendor/pkg` with `extra.installer-name: actual` → candidate `actual`,
+   no advisory of a folder `pkg` given to it; one advisory never counted
+   twice.
+2. Version table §9.3 (review pass 2 cases): snapshot 2.4.9, real folder
+   2.4.8 (not observed), no config.xml, advisory `<= 2.4.8` → no "clean",
+   a gap "current version unknown" and no finding; snapshot 1.0, real
+   2.1, advisory `[2.0, 2.2)`, OSV empty for 1.0 → gap kept, never "none
+   known"; config.xml 2.1 with the same advisory → finding (control); an
+   official module seen without any version → "version unknown, not
+   compared", OSV not asked, never "none known"; a cut or invalid
+   installed.json with a readable lock (lock used for libraries, gap
+   named).
+3. Budget: 25 modules → 20 attempts and a gap; a timeout, a 5xx and a
+   redirect each cost one attempt and are gaps; no dynamic page asked;
+   OSV calls bounded (1 POST, ≤ 200 GETs, counted by the fake).
+4. Friends of Presta archive: each range form, "all versions", a broken
+   range; display-name Product; a `core` advisory about a module not
+   matched; a member that is a link, `../x.md`, an absolute name, over
+   64 KB, outside `_posts/`; archive over 2 MB / 16 MB / 5000 headers →
+   failed refresh with the old copy kept; refresh daily, stale ≤ 7 days,
+   pause, plausibility.
+5. Attribution: a three-author advisory keeps all three in the item and
+   in the finding; the notice is present with only an unknown-version
+   item.
+6. The tab: the modules table and every new field escaped (`<script>` in
+   a module name, author and title).
+7. E2E (ps2, no rules): installed.json public → official modules with
+   versions "shipped" and libraries "as installed"; whether config.xml
+   exists on a fresh 8.2.8 install: UNKNOWN, recorded from CI.

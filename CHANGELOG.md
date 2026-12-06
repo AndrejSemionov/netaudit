@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- PrestaShop, modules and libraries: the check now names the modules a shop
+  shows on its home page, reads a module's version from its config.xml when
+  that file is public, and matches it against OSV.dev (official modules)
+  and the Friends of Presta advisories (third-party modules, CC BY-SA 4.0,
+  their authors named with each item). A public installed.json or
+  composer.lock is read up to 4 MB: libraries (Symfony, Twig, Smarty,
+  Guzzle, PhpSpreadsheet...) are matched against OSV.dev, and a module's
+  version there is only what shipped with the core - it is never judged
+  as the installed one, so such a module is "possibly affected - check on
+  the server" and its current version stays "not checked". At most 20
+  config.xml requests per check, no retry, no redirect followed. The tab
+  shows a modules table.
 - PrestaShop: a new "PrestaShop" tab and the `prestashop_external` check
   (`netaudit run prestashop_external --url https://shop.example`). It sees
   a shop the way any visitor does, GET requests only: the exact core

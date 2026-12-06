@@ -93,3 +93,18 @@ def test_secrets_never_reach_the_result(shop1, shop2):
     assert SECRET
     for result in (shop1, shop2):
         assert SECRET not in json.dumps(result)
+
+
+# --- PR 2: modules and libraries (research §9.8, case 7) -----------------------------------------
+
+def test_without_the_rules_libraries_and_shipped_modules_are_read(shop2):
+    libraries = [c for c in shop2['checked'] if c['item'] == 'libraries']
+    assert libraries and libraries[0]['status'] in ('problem', 'ok'), libraries
+    shipped = [m for m in shop2['modules'] if m['source'].startswith('shipped')]
+    assert shipped, shop2['modules']
+    # a shipped snapshot is never judged as the installed version
+    assert all(m['version'] is None or m['source'] == 'config.xml' for m in shop2['modules'])
+
+
+def test_with_the_rules_composer_files_stay_closed(shop1):
+    assert not any(c['item'] == 'libraries' and c['status'] == 'problem' for c in shop1['checked'])

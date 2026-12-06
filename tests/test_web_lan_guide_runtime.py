@@ -60,7 +60,9 @@ def _render_all(findings: list[dict], lang: str) -> list[str]:
     script = (f"{texts}\nlet CURRENT_LANG = {json.dumps(lang)};\n{_function(i18n, 't')}\n"
               "const WP_SEVERITY_PILL = { critical: 'bad', high: 'bad', medium: 'warn', low: 'warn' };\n"
               f"{code}\nconsole.log(JSON.stringify(escDeep({json.dumps(findings)}).map(lanFindingHtml)));")
-    proc = subprocess.run([NODE, '-e', script], capture_output=True, text=True, timeout=60, check=False)  # nosec B603
+    # the script on stdin: one argument holding it would pass the OS limit (review PR 2 C5)
+    proc = subprocess.run([NODE, '-'], input=script, capture_output=True, text=True, timeout=60,
+                          check=False)  # nosec B603
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout.strip().splitlines()[-1])
 

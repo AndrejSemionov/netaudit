@@ -42,7 +42,7 @@ from urllib.parse import urljoin, urlparse, urlsplit
 
 import httpx
 
-from .. import prestashop_data, webprobe
+from .. import laravel_data, prestashop_data, prestashop_modules, webprobe
 from ..findings import finding as _finding
 from ..findings import subject_id
 from ..registry import register
@@ -56,7 +56,11 @@ ADMIN_FILES = ('admin/filemanager/css/style.css', 'admin-dev/filemanager/css/sty
 CONFIG_FILES = ('app/config/parameters.yml',
                 *(f'app/config/parameters.php{s}' for s in ('.bak', '~', '.old', '.orig', '.save')),
                 *(f'config/settings.inc.php{s}' for s in ('.bak', '~', '.old', '.orig', '.save')))
-PROJECT_FILES = ('composer.lock', 'vendor/composer/installed.json')
+INSTALLED_JSON = 'vendor/composer/installed.json'
+COMPOSER_LOCK = 'composer.lock'
+PROJECT_FILES = (COMPOSER_LOCK, INSTALLED_JSON)
+INVENTORY_MAX_BODY = 4 * 1024 * 1024    # a real lock is far more than a page's 256 KB (research §9.4)
+MODULE_BUDGET = 20                      # config.xml attempts per check, retries and redirects none (§9.4)
 CHANGELOG = 'docs/CHANGELOG.txt'
 GIT_CONFIG = '.git/config'
 MAX_SHOP_ID = 10
@@ -94,7 +98,7 @@ def _fetch_twice(url: str, follow: bool = True) -> Page:
     return webprobe.fetch_twice(lambda u, f: _fetch(u, f), url, follow)
 
 
-def _probe_once(url: str) -> Page:
+def _probe_once(url: str, max_body: int | None = None) -> Page:
     """A probe's GET: a redirect is followed only to the same path on this
     site (http -> https, with or without www), never to another path - a
     static file must not lead to the admin login, which renames its folder
@@ -102,7 +106,7 @@ def _probe_once(url: str) -> Page:
     the answer itself: the file is not served at that address."""
     start = url
     for _ in range(webprobe.MAX_REDIRECTS + 1):
-        page = _fetch(url, False)
+        page = _fetch(url, False, max_body)
         target = page.headers.get('location') if page.status in webprobe.REDIRECTS else None
         if not target:
             return page
@@ -114,9 +118,9 @@ def _probe_once(url: str) -> Page:
     raise httpx.TooManyRedirects(f'more than {webprobe.MAX_REDIRECTS} redirects from {start}')
 
 
-def _try(url: str) -> Page | None:
+def _try(url: str, max_body: int | None = None) -> Page | None:
     try:
-        return webprobe.fetch_twice(lambda u, f: _probe_once(u), url, False)
+        return webprobe.fetch_twice(lambda u, f: _probe_once(u, max_body), url, False)
     except httpx.HTTPError:
         return None
 
@@ -538,6 +542,286 @@ def _signs(home: Page, cookies: list, pages: dict) -> list[str]:
     return signs
 
 
+# --- PR 2: modules and libraries (research §9) ---------------------------------------------------
+
+def _module_probe(url: str) -> tuple[Page | None, str | None]:
+    """One config.xml attempt: no retry, no redirect followed (§9.4)."""
+    try:
+        page = _fetch(url, False)
+    except httpx.HTTPError:
+        return None, 'the request failed'
+    protection = webprobe.challenge(page)
+    if protection:
+        return None, f'{protection} answered instead of the shop'
+    if page.status in webprobe.REDIRECTS:
+        return None, 'redirected: not followed'
+    if not webprobe.answered(page):
+        return None, webprobe.why(page)
+    return page, None
+
+
+def _composer_files(pages: dict, lib_gaps: list) -> dict:
+    """The public Composer files read into their whitelisted fields."""
+    out = {}
+    for key, path in (('installed', INSTALLED_JSON), ('lock', COMPOSER_LOCK)):
+        page = pages.get(path)
+        if (page is None or page.status != 200 or webprobe.challenge(page) or _redirect_target(page)
+                or not _INVENTORY.match(page.text)):
+            continue
+        if page.truncated:
+            lib_gaps.append(f'{path} is larger than {INVENTORY_MAX_BODY // (1024 * 1024)} MB: not read')
+            continue
+        data = prestashop_modules.composer_packages(page.text)
+        if data is None:
+            lib_gaps.append(f'{path} could not be read as a Composer file')
+            continue
+        if data['unreadable']:
+            lib_gaps.append(f"{path}: {data['unreadable']} entries not in Composer's format were not used")
+        if data['conflicting']:
+            lib_gaps.append(f"{path}: listed twice with two versions, not judged: {', '.join(data['conflicting'][:10])}")
+        out[key] = data
+    return out
+
+
+def _module_finding(folder: str, version: str, adv: dict | None, record: dict | None) -> dict:
+    """One finding for one advisory of a module with a declared version,
+    from OSV.dev, Friends of Presta or both (merged by CVE, review C2)."""
+    rank = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1}
+    severities = [x for x in ((adv or {}).get('severity'), (record or {}).get('severity')) if x]
+    severity = max(severities, key=lambda x: rank.get(x, 0)) if severities else 'medium'
+    title = (adv or {}).get('title') or (record or {}).get('title') or (adv or {}).get('id')
+    parts = [f'version {version} declared by config.xml', (adv or {}).get('cve') or (record or {}).get('cve')
+             or 'no CVE']
+    fixed = (adv or {}).get('fixed') or []
+    if adv:
+        parts.append(f"OSV.dev {adv['id']}" + (f', fixed in {fixed[0]}' if fixed else ''))
+    if record:
+        authors = ', '.join(record.get('authors') or []) or 'Friends of Presta'
+        parts.append(f"Friends of Presta: {prestashop_modules.describe_ranges(record.get('ranges'))}, by {authors} "
+                     f"({prestashop_modules.FOP_MARK}) {record['link']}")
+    parts.append('by version number, not tested on the shop')
+    ident = adv['id'] if adv else (record.get('cve') or record['file'].removesuffix('.md'))
+    link = (adv or {}).get('link') or (record or {}).get('link')
+    return _finding(severity, f'module {folder} {version}: {title}', ' · '.join(parts),
+                    id=subject_id('PS-VULN-002', folder, ident),
+                    recommendation=(f'Update the module {folder} to {fixed[0]} or later.' if fixed else
+                                    f'Update the module {folder} to a release the advisory does not cover, from its '
+                                    'author, and check the advisory.'),
+                    extra={'link': link} if link else {})
+
+
+def _fop_text(record: dict) -> str:
+    authors = ', '.join(record.get('authors') or []) or 'Friends of Presta'
+    ident = record.get('cve') or record['file'].removesuffix('.md')
+    return (f"{ident}: {record.get('title')} ({prestashop_modules.describe_ranges(record.get('ranges'))}; "
+            f"by {authors}; {prestashop_modules.FOP_MARK}; {record['link']})")
+
+
+def _check_modules(base: str, home: Page, pages: dict, findings: list, checked: list) -> tuple[list, dict]:
+    """Modules and libraries (research §9): returns the modules table and
+    which data sources were used (for their notices)."""
+    gaps: list[str] = []
+    lib_gaps: list[str] = []
+    names, capped = prestashop_modules.page_modules(home.text)
+    if home.truncated:
+        gaps.append(f'the home page was read in part (over {webprobe.MAX_BODY // 1024} KB): '
+                    'modules named after that are not seen')
+    if capped:
+        gaps.append(f'more than {prestashop_modules.MAX_PAGE_MODULES} module names on the home page: '
+                    'the rest are not seen')
+    inventory = _composer_files(pages, lib_gaps)
+    source = 'installed' if 'installed' in inventory else 'lock' if 'lock' in inventory else None
+    label = {'installed': 'installed.json', 'lock': 'composer.lock'}
+    libraries: list[dict] = []
+    composer_modules: dict[str, dict] = {}
+    unknown: list[dict] = []
+    if source:
+        lock_versions = ({p['name']: p['version'] for p in inventory['lock']['packages']}
+                         if source == 'installed' and 'lock' in inventory else {})
+        for p in inventory[source]['packages']:
+            if prestashop_modules.is_module(p):
+                folder, confirmed = prestashop_modules.module_folder(p, installed=source == 'installed')
+                if folder is None or not (confirmed or folder in names) or folder in composer_modules:
+                    unknown.append(p)
+                    continue
+                composer_modules[folder] = {'package': p['name'], 'shipped': p['version'],
+                                            'source': f'shipped ({label[source]})'}
+            else:
+                libraries.append({'name': p['name'], 'version': p['version']})
+                locked = lock_versions.get(p['name'])
+                if locked not in (None, p['version']):
+                    lib_gaps.append(f"{p['name']}: {p['version']} installed, {locked} locked; the installed one is used")
+
+    folders = names + [f for f in composer_modules if f not in names]
+    declared: dict[str, str] = {}
+    attempts = 0
+    not_asked = []
+    for folder in folders:
+        if attempts >= MODULE_BUDGET:
+            not_asked.append(folder)
+            continue
+        attempts += 1
+        page, why = _module_probe(f'{base}modules/{folder}/config.xml')
+        if page is None:
+            gaps.append(f'{folder}: config.xml {why}')
+        elif page.status == 200:
+            version = None if page.truncated else prestashop_modules.config_version(page.text, folder)
+            if version:
+                declared[folder] = version
+            elif page.truncated and prestashop_modules.looks_like_module_xml(page.text):
+                gaps.append(f'{folder}: config.xml cut at the body limit: not used')
+            elif prestashop_modules.looks_like_module_xml(page.text):
+                gaps.append(f'{folder}: config.xml is not one whole module file for this folder: not used')
+    if not_asked:
+        gaps.append(f'{len(not_asked)} module(s) not asked for config.xml (the limit of {MODULE_BUDGET} requests): '
+                    + ', '.join(not_asked[:10]))
+
+    osv_packages = list(libraries)
+    osv_packages += [{'name': cm['package'], 'version': declared.get(folder, cm['shipped'])}
+                     for folder, cm in composer_modules.items()]
+    osv_packages += [{'name': p['name'], 'version': p['version']} for p in unknown]
+    osv = laravel_data.vulnerabilities(osv_packages) if osv_packages else None
+    osv_ok = osv is not None and osv.get('status') == 'ok'
+    fop = prestashop_modules.fop_load() if folders else None
+    fop_ok = fop is not None and fop.get('status') != 'error'
+    used = {'osv': bool(osv_packages), 'fop': False}
+    if fop is not None and not fop_ok:
+        gaps.append(f"Friends of Presta: {fop.get('error')}; third-party modules were not compared")
+        used['fop'] = True
+    elif fop is not None and fop.get('status') == 'stale':
+        gaps.append(f"Friends of Presta: a copy {fop.get('age_days')} day(s) old is used (the refresh failed)")
+
+    view, possible, clean = [], [], []
+    module_findings = 0
+    for folder in folders:
+        cm = composer_modules.get(folder)
+        version = declared.get(folder)
+        osv_list = (osv['matches'].get(cm['package']) or []) if cm and osv_ok else []
+        records = prestashop_modules.records_for(folder, fop) if fop_ok else []
+        entry = {'folder': folder, 'package': cm['package'] if cm else None, 'version': version,
+                 'source': 'config.xml' if version else (cm['source'] if cm else 'home page'),
+                 'shipped': cm['shipped'] if cm else None, 'advisories': 0, 'possible': 0}
+        if version:
+            # one advisory per CVE (or per id without one): OSV and Friends of Presta merged (review C2)
+            merged: dict[str, dict] = {}
+            for adv in osv_list:
+                key = adv.get('cve') or f"osv:{adv['id']}"
+                merged.setdefault(key, {'osv': None, 'fop': None})['osv'] = adv
+            fop_compared = fop_ok
+            for record in records:
+                hit = prestashop_modules.covers(record.get('ranges'), version)
+                if hit is None:
+                    gaps.append(f"{folder} {version}: {record['link']}: the advisory's versions could not be "
+                                'compared, check by hand')
+                    used['fop'] = True
+                    fop_compared = False
+                elif hit:
+                    key = record.get('cve') or f"fop:{record['file']}"
+                    merged.setdefault(key, {'osv': None, 'fop': None})['fop'] = record
+                    used['fop'] = True
+            for pair in merged.values():
+                findings.append(_module_finding(folder, version, pair['osv'], pair['fop']))
+                entry['advisories'] += 1
+            # a clean statement only for what was compared (review C1)
+            if cm is None:
+                osv_state = 'OSV.dev not asked (its Packagist name is not known)'
+            elif not osv_ok or cm['package'] not in osv.get('matches', {}):
+                osv_state = None
+                gaps.append(f"{folder} {version}: OSV.dev gave no answer for {cm['package']}")
+            else:
+                osv_state = 'OSV.dev'
+            if not entry['advisories'] and fop_compared and osv_state:
+                clean.append(f'{folder} {version}: none known in Friends of Presta' +
+                             ('; none known in OSV.dev' if osv_state == 'OSV.dev' else f'; {osv_state}'))
+        else:
+            notes = [f"{adv['id']} (OSV.dev, for the shipped {cm['shipped']})" for adv in osv_list]
+            for record in records:
+                if cm is None or prestashop_modules.covers(record.get('ranges'), cm['shipped']) is not False:
+                    notes.append(_fop_text(record))
+                    used['fop'] = True
+            if cm:
+                gaps.append(f"{folder}: current version unknown (only the shipped {cm['shipped']} is known)")
+            else:
+                gaps.append(f'{folder}: version unknown, not compared')
+            if notes:
+                entry['possible'] = len(notes)
+                possible.append({'item': 'module_vulns', 'status': 'not_checked',
+                                 'detail': f'{folder}: possibly affected - check the installed version on the '
+                                           'server: ' + '; '.join(notes)})
+        module_findings += entry['advisories']
+        view.append(entry)
+    for p in unknown:
+        notes = [f"{adv['id']} (OSV.dev, for the shipped {p['version']})"
+                 for adv in ((osv['matches'].get(p['name']) or []) if osv_ok else [])]
+        gaps.append(f"{p['name']}: a module whose folder is not known (folder not known: not probed, "
+                    'not compared with Friends of Presta)')
+        if notes:
+            possible.append({'item': 'module_vulns', 'status': 'not_checked',
+                             'detail': f"{p['name']}: possibly affected - check the installed version on the server: "
+                                       + '; '.join(notes)})
+        view.append({'folder': None, 'package': p['name'], 'version': None, 'source': f'shipped ({label[source]})',
+                     'shipped': p['version'], 'advisories': 0, 'possible': len(notes)})
+
+    if not view:
+        checked.append({'item': 'modules', 'status': 'not_checked',
+                        'detail': 'no module visible on the home page and no public Composer file '
+                                  '(combined CSS/JS can hide the modules)'})
+    else:
+        checked.append({'item': 'modules', 'status': 'ok',
+                        'detail': f'{len(names)} seen on the home page; {len(declared)} with a version declared by '
+                                  f'config.xml; {len(composer_modules) + len(unknown)} named by a public Composer file'})
+    if module_findings:
+        checked.append({'item': 'module_vulns', 'status': 'problem',
+                        'detail': f'{module_findings} known for declared versions (by version number)'})
+    if clean:
+        checked.append({'item': 'module_vulns', 'status': 'ok', 'detail': '; '.join(clean[:10])})
+    checked.extend(possible)
+    if gaps:
+        checked.append({'item': 'module_gaps', 'status': 'not_checked', 'detail': '; '.join(gaps)})
+
+    if libraries:
+        if not osv_ok:
+            checked.append({'item': 'libraries', 'status': 'not_checked',
+                            'detail': (osv or {}).get('error') or 'OSV.dev was not asked'})
+        else:
+            hits, vulnerable = 0, 0
+            answered = [lib for lib in libraries if lib['name'] in osv.get('matches', {})]
+            for lib in answered:
+                advs = osv['matches'].get(lib['name']) or []
+                vulnerable += bool(advs)
+                for adv in advs:
+                    hits += 1
+                    fixed = adv.get('fixed') or []
+                    findings.append(_finding(
+                        adv.get('severity') or 'medium', f"{lib['name']} {lib['version']}: {adv.get('title') or adv['id']}",
+                        ' · '.join([f"as {'installed' if source == 'installed' else 'locked'} ({label[source]})",
+                                    adv.get('cve') or 'no CVE',
+                                    f'fixed in {fixed[0]}' if fixed else 'no fixed release named for this version',
+                                    'by version number, OSV.dev']),
+                        id=subject_id('PS-LIB-001', lib['name'], adv['id']),
+                        recommendation=(f"Update {lib['name']} to {fixed[0]} or later - it comes with PrestaShop, "
+                                        'so usually by updating PrestaShop.' if fixed
+                                        else 'No fixed release is named for this version: follow the advisory.'),
+                        extra={'link': adv['link']} if adv.get('link') else {}))
+            unanswered = [lib['name'] for lib in libraries if lib not in answered]
+            if unanswered:
+                lib_gaps.append('no answer from OSV.dev for: ' + ', '.join(unanswered[:20]))
+            scope = (f'{len(answered)} of {len(libraries)} libraries' if unanswered
+                     else f'{len(libraries)} libraries')
+            if hits:
+                checked.append({'item': 'libraries', 'status': 'problem',
+                                'detail': f'{hits} known in {vulnerable} of {scope} ({label[source]}), OSV.dev'})
+            elif answered:
+                checked.append({'item': 'libraries', 'status': 'ok',
+                                'detail': f'none known in OSV.dev for {scope} ({label[source]})'})
+            else:
+                checked.append({'item': 'libraries', 'status': 'not_checked',
+                                'detail': 'OSV.dev gave no answer for any library'})
+    if lib_gaps:
+        checked.append({'item': 'library_gaps', 'status': 'not_checked', 'detail': '; '.join(lib_gaps)})
+    return view, used
+
+
 def _missing_evidence(home: Page, pages: dict) -> list[str]:
     """Why "no sign" is not a "no" (review pass 1 C3): the home page was cut
     before its end, or robots.txt / the webservice gave no answer to judge."""
@@ -592,7 +876,8 @@ def check_prestashop_external(url='https://example.com') -> dict:
 
     paths = (ROBOTS, WEBSERVICE, *INSTALLER_FILES, *ADMIN_FILES, *CONFIG_FILES, *PROJECT_FILES, CHANGELOG,
              *log_files(_today()), GIT_CONFIG)
-    pages = {path: _as_home(_try(base + path), home) for path in paths}
+    pages = {path: _as_home(_try(base + path, INVENTORY_MAX_BODY if path in PROJECT_FILES else None), home)
+             for path in paths}
     cookies = _shop_cookies(home)
     signs = _signs(home, cookies, pages)
     if not signs:
@@ -620,6 +905,7 @@ def check_prestashop_external(url='https://example.com') -> dict:
     _check_installer(base, pages, version, data, findings, checked)
     _check_files(base, pages, changelog is not None, findings, checked)
     _check_php_errors(home, findings, checked)
+    modules, used = _check_modules(base, home, pages, findings, checked)
 
     verdict = webprobe.verdict(findings, checked)
     if verdict == 'ok':
@@ -629,8 +915,19 @@ def check_prestashop_external(url='https://example.com') -> dict:
             'line_latest': (data or {}).get('line_latest')}
     result = {'url': base, 'prestashop': True, 'detected_by': ', '.join(signs), 'verdict': verdict,
               'score': webprobe.score(findings, checked), 'certificate': cert, 'core': core,
-              'checked': checked, 'findings': findings, 'summary': webprobe.summary(findings)}
+              'checked': checked, 'findings': findings, 'summary': webprobe.summary(findings), 'modules': modules}
+    notices, sources = [], []
     if data is not None and data.get('status') == 'ok':
-        result['vuln_data'] = {'source': 'PrestaShop security advisories (GitHub), OSV.dev',
-                               'fetched': data.get('fetched'), 'notices': prestashop_data.NOTICES}
+        notices += prestashop_data.NOTICES
+        sources.append('PrestaShop security advisories (GitHub), OSV.dev')
+    if used['osv']:
+        notices += [n for n in laravel_data.NOTICES if n['name'] in ('OSV.dev', 'GitHub Advisory Database')]
+        sources.append('OSV.dev (modules and libraries)')
+    if used['fop']:
+        notices.append(prestashop_modules.FOP_NOTICE)
+        sources.append('Friends of Presta')
+    if notices:
+        unique = {n['name']: n for n in notices}
+        result['vuln_data'] = {'source': ', '.join(sources), 'fetched': (data or {}).get('fetched'),
+                               'notices': list(unique.values())}
     return result

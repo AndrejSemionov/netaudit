@@ -76,7 +76,9 @@ def _run(scenario: str) -> dict:
     start = html.index(START)
     source = html[start:html.index('function lanDeviceCard(', start)]
     script = HARNESS.replace('EDITOR_SOURCE', json.dumps(source)).replace('SCENARIO', scenario)
-    proc = subprocess.run([NODE, '-e', script], capture_output=True, text=True, timeout=60, check=False)  # nosec B603
+    # the script on stdin: one argument holding it would pass the OS limit (review PR 2 C5)
+    proc = subprocess.run([NODE, '-'], input=script, capture_output=True, text=True, timeout=60,
+                          check=False)  # nosec B603
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
