@@ -1015,3 +1015,16 @@ def test_a_cut_oversized_or_unclosed_config_xml_gives_no_version(monkeypatch, bo
     result = run()
     assert _module(result, 'blockwishlist')['version'] is None
     assert 'config.xml' in ' '.join(c['detail'] for c in _items(result, 'module_gaps'))
+
+
+def test_a_version_inside_a_description_is_no_version(monkeypatch):
+    # PR 2 code review pass 2, C3: text that only looks like a tag is not a field of the module
+    config = ('<module><name>example</name><description><![CDATA[<version>1.0.0</version>]]></description>'
+              '</module>')
+    pages = {BASE + 'modules/example/config.xml': (200, {}, config)}
+    _site(monkeypatch, pages, home=EX_HOME, cookies=[ps_cookie('9.2.1')],
+          fop=_fop(post(module='example', impacted='<= 1.0.0')))
+    result = run()
+    assert not any(i.startswith('PS-VULN-002') for i in _ids(result))
+    assert _module(result, 'example')['version'] is None
+    assert 'config.xml' in ' '.join(c['detail'] for c in _items(result, 'module_gaps'))

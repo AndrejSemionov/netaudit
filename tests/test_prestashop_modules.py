@@ -403,3 +403,53 @@ def test_extension_headers_count_in_the_header_limit(monkeypatch):
     monkeypatch.setattr(pm, 'MAX_HEADERS', 3)      # 2 members, but 2 GNU long-name headers too
     with pytest.raises(pm.Refused):
         pm.parse_archive(data)
+
+
+# --- PR 2 code review pass 2 (GPT/Codex C3, C4 residuals) ----------------------------------------
+
+@pytest.mark.parametrize('text', [
+    '<module><name>example</name><description><![CDATA[<version>1.0.0</version>]]></description></module>',
+    '<html><body><module><name>example</name><version>1.0.0</version></module></body></html>',
+    '<!-- <module><name>example</name><version>1.0.0</version></module>',
+    '<module><name>example</name><version>1.0.0</version><broken></module>',
+    '<module><name>example</name><info><version>1.0.0</version></info></module>',
+    ('<?xml version="1.0"?><!DOCTYPE module [<!ENTITY v "1.0.0">]><module><name>example</name>'
+     '<version>&v;</version></module>'),
+], ids=['version-in-cdata', 'html-wrapper', 'unclosed-comment', 'broken-tag', 'nested-version', 'doctype-entity'])
+def test_only_a_real_module_root_with_direct_fields_gives_a_version(text):
+    assert pm.config_version(text, 'example') is None
+
+
+def test_a_real_module_root_still_gives_its_version():
+    assert pm.config_version('<module><name>example</name><version><![CDATA[ 1.0.0 ]]></version></module>',
+                             'example') == '1.0.0'
+    assert pm.config_version('<?xml version="1.0" encoding="UTF-8" ?>\n<module>\n<name>example</name>\n'
+                             '<description><![CDATA[a <b>bold</b> text]]></description>\n'
+                             '<version>1.0.0</version>\n</module>\n', 'example') == '1.0.0'
+
+
+def _pax_chain(count):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w:gz', format=tarfile.PAX_FORMAT) as tar:
+        for _ in range(count):
+            buf_header = tarfile.TarInfo.create_pax_global_header({'comment': 'test'})
+            tar.fileobj.write(buf_header)
+        raw = post().encode()
+        info = tarfile.TarInfo('security-advisories-main/_posts/a.md')
+        info.size = len(raw)
+        tar.addfile(info, io.BytesIO(raw))
+    return buf.getvalue()
+
+
+def test_a_long_chain_of_extension_headers_is_refused_not_an_exception():
+    # C4: tarfile reads such a chain recursively; it is refused before that
+    assert len(pm.parse_archive(_pax_chain(1))) == 1            # control: one global header, as GitHub sends
+    with pytest.raises(pm.Refused):
+        pm.parse_archive(_pax_chain(400))
+
+
+def test_a_refused_chain_keeps_the_old_copy(archive, monkeypatch):
+    pm.fop_load(now=NOW)
+    monkeypatch.setattr(pm, '_get_archive', lambda url: (200, _pax_chain(400)))
+    data = pm.fop_load(now=NOW + 2 * 86400)
+    assert data['status'] == 'stale' and data['records']
