@@ -54,6 +54,7 @@ MAX_POSTS = 2000
 MAX_SECONDS = 20
 MAX_PAGE_MODULES = 40
 MAX_EXTENSION_CHAIN = 8       # PAX / GNU headers in a row before a member (review pass 2 C4)
+MAX_VERSION = 40              # characters of a declared version (pass 4, C3 B)
 MAX_AGE = prestashop_data.MAX_AGE
 STALE_MAX = prestashop_data.STALE_MAX
 RETRY_AFTER = prestashop_data.RETRY_AFTER
@@ -172,13 +173,18 @@ def config_version(text: str, folder: str) -> str | None:
     """The version a module's config.xml declares: the whole file, at most
     MAX_POST, parsed as XML, whose root is <module> with exactly one direct
     <name> - this folder - and one direct <version> of plain text. A DOCTYPE
-    or ENTITY is refused before parsing, so no entity is ever expanded or
-    fetched; a prefix, another root, a broken document or a tag that is
-    only text of another field gives nothing (review pass 1-2, C3)."""
-    if not text or len(text) > MAX_POST or re.search(r'<!(?:DOCTYPE|ENTITY)', text, re.IGNORECASE):
+    or ENTITY is refused before parsing, and so is any NUL: a UTF-16 body
+    decoded as text holds NULs between its characters, which hid the
+    DOCTYPE from that guard while the parser read the bytes as UTF-16
+    again (pass 4, C3 A) - so no entity is ever expanded or fetched. A
+    prefix, another root, a broken document, a tag that is only text of
+    another field or a version over MAX_VERSION characters gives nothing
+    (review pass 1-2, pass 4 C3 B)."""
+    if (not text or len(text) > MAX_POST or '\x00' in text
+            or re.search(r'<!(?:DOCTYPE|ENTITY)', text, re.IGNORECASE)):
         return None
     try:
-        root = ElementTree.fromstring(text)  # nosec B314 - at most 64 KB, no DTD (refused above): no entity at all
+        root = ElementTree.fromstring(text)  # nosec B314 - at most 64 KB, no NUL, no DTD (refused above): no entity
     except ElementTree.ParseError:
         return None
     if root.tag != 'module':
@@ -189,6 +195,8 @@ def config_version(text: str, folder: str) -> str | None:
     if (names[0].text or '').strip().lower() != folder:
         return None
     value = (versions[0].text or '').strip()
+    if len(value) > MAX_VERSION:
+        return None
     return value.removeprefix('v') if _VERSION.fullmatch(value) else None
 
 
