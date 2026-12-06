@@ -147,9 +147,13 @@ def _site(monkeypatch, pages, *, cookies=None, home=HOME, home_status=200, home_
         if osv == 'error':
             return {'status': 'error', 'matches': {}, 'unanswered': [p['name'] for p in packages], 'checked': 0,
                     'error': 'OSV.dev gave no answer to read'}
-        table = osv or {}
-        matches = {p['name']: list(table.get(f"{p['name']}@{p['version']}", [])) for p in packages}
-        return {'status': 'ok', 'matches': matches, 'unanswered': [], 'error': None, 'checked': len(matches)}
+        table = dict(osv or {})
+        unanswered = list(table.pop('__unanswered__', []))     # names OSV gave no answer for (review C1)
+        matches = {p['name']: list(table.get(f"{p['name']}@{p['version']}", [])) for p in packages
+                   if p['name'] not in unanswered}
+        return {'status': 'ok', 'matches': matches, 'unanswered': [p['name'] for p in packages
+                                                                    if p['name'] in unanswered],
+                'error': None, 'checked': len(matches)}
 
     monkeypatch.setattr(prestashop_modules, 'fop_load', fop_load)
     monkeypatch.setattr(laravel_data, 'vulnerabilities', vulnerabilities)
@@ -910,3 +914,104 @@ def test_composer_files_are_read_up_to_four_megabytes(monkeypatch):
     assert limits[BASE + 'vendor/composer/installed.json'] == 4 * 1024 * 1024
     assert limits[BASE + 'composer.lock'] == 4 * 1024 * 1024
     assert requested is not None
+
+
+# --- PR 2 code review pass 1 (GPT/Codex C1-C3) --------------------------------------------------
+
+BW_HOME = HOME.replace('</body>', '<script src="/modules/blockwishlist/js/a.js"></script></body>')
+BW_CONFIG = CONFIG_XML.replace(FBC, 'blockwishlist').replace('2.4.8', '2.1.0')
+
+
+def test_a_declared_module_without_a_package_name_is_not_clean_for_osv(monkeypatch):
+    # C1 (a): no Composer file, so its Packagist name is unknown: OSV is not asked, and the
+    # negative statement is limited to the source actually compared
+    _site(monkeypatch, {BASE + 'modules/blockwishlist/config.xml': (200, {}, BW_CONFIG)}, home=BW_HOME,
+          cookies=[ps_cookie('9.2.1')])
+    result = run()
+    details = ' '.join(c['detail'] for c in result['checked'] if c['item'] in ('module_vulns', 'module_gaps'))
+    assert 'OSV.dev not asked' in details
+    assert not any(c['status'] == 'ok' and 'none known for the declared versions' in c['detail']
+                   for c in result['checked'])
+
+
+def test_a_module_osv_did_not_answer_for_is_a_gap_not_clean(monkeypatch):
+    # C1: the batch answered, but not for this package (past 500, or a broken element)
+    pages = {BASE + 'vendor/composer/installed.json': (200, {}, INSTALLED_JSON),
+             BASE + 'modules/blockwishlist/config.xml': (200, {}, BW_CONFIG)}
+    _site(monkeypatch, pages, cookies=[ps_cookie('9.2.1')], osv={'__unanswered__': ['prestashop/blockwishlist']})
+    result = run()
+    assert not any(c['status'] == 'ok' and 'blockwishlist' in c['detail'] for c in _items(result, 'module_vulns'))
+    assert 'blockwishlist' in ' '.join(c['detail'] for c in _items(result, 'module_gaps'))
+
+
+def test_an_unreadable_friends_of_presta_range_is_a_gap_not_clean(monkeypatch):
+    # C1 (b): not compared and none known never together
+    pages = {BASE + f'modules/{FBC}/config.xml': (200, {}, CONFIG_XML)}
+    _site(monkeypatch, pages, home=MODULE_HOME, cookies=[ps_cookie('9.2.1')],
+          fop=_fop(post(impacted='~< 9.9.9')))
+    result = run()
+    assert not any(c['status'] == 'ok' and FBC in c['detail'] for c in _items(result, 'module_vulns'))
+    assert 'compared' in ' '.join(c['detail'] for c in _items(result, 'module_gaps'))
+
+
+def test_libraries_none_known_counts_only_the_answered_ones(monkeypatch):
+    _site(monkeypatch, {BASE + 'vendor/composer/installed.json': (200, {}, INSTALLED_JSON)},
+          cookies=[ps_cookie('9.2.1')], osv={'__unanswered__': ['twig/twig']})
+    result = run()
+    libs = _items(result, 'libraries')
+    assert libs[0]['status'] == 'ok' and 'twig' not in libs[0]['detail']
+    assert '2 of 3' in libs[0]['detail']                     # decimal, classic answered; twig not
+    assert 'twig/twig' in ' '.join(c['detail'] for c in _items(result, 'library_gaps'))
+
+
+def test_a_findings_source_failing_keeps_the_others_findings(monkeypatch):
+    fop = {'status': 'error', 'error': 'no usable copy', 'age_days': None, 'records': []}
+    pages = {BASE + 'vendor/composer/installed.json': (200, {}, INSTALLED_JSON),
+             BASE + 'modules/blockwishlist/config.xml': (200, {}, BW_CONFIG)}
+    osv = {'prestashop/blockwishlist@2.1.0': [_osv_adv('GHSA-2jx3-5j9v-prpp', 'high', ('2.1.1',))]}
+    _site(monkeypatch, pages, cookies=[ps_cookie('9.2.1')], osv=osv, fop=fop)
+    result = run()
+    assert 'PS-VULN-002:blockwishlist:GHSA-2jx3-5j9v-prpp' in _ids(result)
+
+
+EX_INSTALLED = json.dumps({'packages': [{'name': 'acme/example', 'version': '1.0.0', 'type': 'prestashop-module',
+                                         'install-path': '../../modules/example'}]})
+EX_HOME = HOME.replace('</body>', '<script src="/modules/example/a.js"></script></body>')
+EX_CONFIG = CONFIG_XML.replace(FBC, 'example').replace('2.4.8', '1.0.0')
+
+
+def _shared(monkeypatch, fop_cve):
+    adv = dict(_osv_adv('GHSA-zzzz-0000-0001', 'high', ('1.0.1',)), cve='CVE-2023-46352')
+    pages = {BASE + 'vendor/composer/installed.json': (200, {}, EX_INSTALLED),
+             BASE + 'modules/example/config.xml': (200, {}, EX_CONFIG)}
+    _site(monkeypatch, pages, home=EX_HOME, cookies=[ps_cookie('9.2.1')],
+          osv={'acme/example@1.0.0': [adv]}, fop=_fop(post(module='example', impacted='<= 1.0.0', cve=fop_cve)))
+    return run()
+
+
+def test_one_cve_from_osv_and_friends_of_presta_is_one_finding(monkeypatch):
+    # C2: merged by the shared CVE, both sources and the authors kept
+    result = _shared(monkeypatch, 'CVE-2023-46352')
+    module = [f for f in result['findings'] if f['id'].startswith('PS-VULN-002:example:')]
+    assert len(module) == 1
+    assert 'OSV.dev' in module[0]['detail'] and 'TouchWeb.fr' in module[0]['detail']
+    assert 'CC BY-SA 4.0' in module[0]['detail']
+
+
+def test_two_cves_stay_two_findings(monkeypatch):
+    result = _shared(monkeypatch, 'CVE-2024-11111')
+    assert len([f for f in result['findings'] if f['id'].startswith('PS-VULN-002:example:')]) == 2
+
+
+@pytest.mark.parametrize('body', [
+    '<module><name>blockwishlist</name><version>2.1.0</version>' + 'x' * (webprobe.MAX_BODY + 10),
+    BW_CONFIG.replace('</module>', '<description><![CDATA[' + 'y' * (70 * 1024) + ']]></description></module>'),
+    '<module><name>blockwishlist</name><version>2.1.0</version>',
+], ids=['cut', 'oversized', 'unclosed'])
+def test_a_cut_oversized_or_unclosed_config_xml_gives_no_version(monkeypatch, body):
+    # C3: a prefix is not a source; the version stays unknown and the file is a gap
+    pages = {BASE + 'modules/blockwishlist/config.xml': (200, {}, body)}
+    _site(monkeypatch, pages, home=BW_HOME, cookies=[ps_cookie('9.2.1')])
+    result = run()
+    assert _module(result, 'blockwishlist')['version'] is None
+    assert 'config.xml' in ' '.join(c['detail'] for c in _items(result, 'module_gaps'))

@@ -352,3 +352,53 @@ def test_slow_reading_is_refused(monkeypatch):
     monkeypatch.setattr(pm, '_clock', lambda: next(clock, time.monotonic() + 999))
     with pytest.raises(pm.Refused):
         pm.parse_archive(data)
+
+
+# --- PR 2 code review pass 1 (GPT/Codex C3, C4) -------------------------------------------------
+
+def test_config_xml_must_be_one_whole_module_document():
+    assert pm.config_version(CONFIG_XML.replace('</module>', ''), 'facebookconversiontrackingplus') is None
+    big = CONFIG_XML.replace('</module>', '<x><![CDATA[' + 'y' * pm.MAX_POST + ']]></x></module>')
+    assert pm.config_version(big, 'facebookconversiontrackingplus') is None
+
+
+def test_commented_tags_are_not_read():
+    commented = CONFIG_XML.replace('<version><![CDATA[2.4.8]]></version>',
+                                   '<!-- <version>9.9.9</version> --><version><![CDATA[2.4.8]]></version>')
+    assert pm.config_version(commented, 'facebookconversiontrackingplus') == '2.4.8'
+    only_comment = CONFIG_XML.replace('<version><![CDATA[2.4.8]]></version>', '<!-- <version>9.9.9</version> -->')
+    assert pm.config_version(only_comment, 'facebookconversiontrackingplus') is None
+
+
+def _pax_tar(comment_size):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w:gz', format=tarfile.PAX_FORMAT) as tar:
+        raw = post().encode()
+        info = tarfile.TarInfo('security-advisories-main/_posts/2023-10-31-facebookconversiontrackingplus.md')
+        info.size = len(raw)
+        info.pax_headers = {'comment': 'x' * comment_size}
+        tar.addfile(info, io.BytesIO(raw))
+    return buf.getvalue()
+
+
+def test_extension_headers_count_in_the_decompressed_limit(monkeypatch):
+    # C4: a PAX record is read by tarfile before the member it describes; it is charged all the same
+    monkeypatch.setattr(pm, 'MAX_DECOMPRESSED', 8192)
+    assert len(pm.parse_archive(_pax_tar(100))) == 1                # control: a small extension header
+    with pytest.raises(pm.Refused):
+        pm.parse_archive(_pax_tar(16 * 1024))
+
+
+def test_extension_headers_count_in_the_header_limit(monkeypatch):
+    long_name = 'security-advisories-main/_posts/' + 'a' * 120 + '.md'
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w:gz', format=tarfile.GNU_FORMAT) as tar:
+        for i in range(2):
+            raw = post(module=f'm{i}').encode()
+            info = tarfile.TarInfo(long_name.replace('.md', f'{i}.md'))
+            info.size = len(raw)
+            tar.addfile(info, io.BytesIO(raw))
+    data = buf.getvalue()
+    monkeypatch.setattr(pm, 'MAX_HEADERS', 3)      # 2 members, but 2 GNU long-name headers too
+    with pytest.raises(pm.Refused):
+        pm.parse_archive(data)
