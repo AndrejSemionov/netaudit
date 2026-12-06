@@ -2217,6 +2217,15 @@ function prestaShopHtml(r) {
       `<div><span class="pill ${pillClass}">${t('wp.status.' + status)}</span> ${t('ps.item.' + c.item)}
         <div class="timing">${c.detail || ''}</div></div>`).join('') + '</div></div>';
   }
+  if (Array.isArray(r.modules) && r.modules.length) {
+    // research §9.7: a version is shown only when config.xml declares it; a shipped one is named apart
+    const rows = r.modules.map(m => `<tr><td>${m.folder || m.package || ''}</td>
+      <td>${m.version || '—'}${m.shipped ? ` <span class="timing">(${t('ps.shipped')} ${m.shipped})</span>` : ''}</td>
+      <td>${m.source || ''}</td><td>${m.advisories || 0}${m.possible ? ` + ${m.possible}?` : ''}</td></tr>`).join('');
+    html += `<div class="card"><h2>${t('ps.modules')}: ${r.modules.length}</h2>
+      <table><tr><th>${t('ps.col.module')}</th><th>${t('ps.col.version')}</th><th>${t('ps.col.source')}</th><th>${t('ps.col.advisories')}</th></tr>${rows}</table>
+      <p class="timing">${t('ps.modules_note')}</p></div>`;
+  }
   if (r.vuln_data) {
     const notices = (r.vuln_data.notices || []).map(n =>
       `<details><summary>${n.notice}</summary><p class="timing">${n.license} ${n.license_url}</p></details>`).join('');

@@ -404,8 +404,10 @@ def test_soft_404_pages_are_closed(monkeypatch):
     checked = _checked(result)
     for item in ('installer', 'admin_folder', 'config_files', 'project_files', 'changelog', 'logs', 'git_config'):
         assert checked[item] == 'ok', item
-    assert result['verdict'] == 'ok'
-    assert 'ok' in [f['severity'] for f in result['findings']]
+    # PR 2 (research §9.1, §9.7): no module visible is a gap of its own, the only one here
+    assert result['score']['not_checked'] == ['modules']
+    assert result['verdict'] == 'incomplete'
+    assert not [f for f in result['findings'] if f['severity'] not in ('ok', 'info')]
 
 
 def test_a_cut_body_without_the_marker_is_not_checked(monkeypatch):
