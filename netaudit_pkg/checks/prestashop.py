@@ -583,6 +583,33 @@ def _composer_files(pages: dict, lib_gaps: list) -> dict:
     return out
 
 
+def _module_finding(folder: str, version: str, adv: dict | None, record: dict | None) -> dict:
+    """One finding for one advisory of a module with a declared version,
+    from OSV.dev, Friends of Presta or both (merged by CVE, review C2)."""
+    rank = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1}
+    severities = [x for x in ((adv or {}).get('severity'), (record or {}).get('severity')) if x]
+    severity = max(severities, key=lambda x: rank.get(x, 0)) if severities else 'medium'
+    title = (adv or {}).get('title') or (record or {}).get('title') or (adv or {}).get('id')
+    parts = [f'version {version} declared by config.xml', (adv or {}).get('cve') or (record or {}).get('cve')
+             or 'no CVE']
+    fixed = (adv or {}).get('fixed') or []
+    if adv:
+        parts.append(f"OSV.dev {adv['id']}" + (f', fixed in {fixed[0]}' if fixed else ''))
+    if record:
+        authors = ', '.join(record.get('authors') or []) or 'Friends of Presta'
+        parts.append(f"Friends of Presta: {prestashop_modules.describe_ranges(record.get('ranges'))}, by {authors} "
+                     f"({prestashop_modules.FOP_MARK}) {record['link']}")
+    parts.append('by version number, not tested on the shop')
+    ident = adv['id'] if adv else (record.get('cve') or record['file'].removesuffix('.md'))
+    link = (adv or {}).get('link') or (record or {}).get('link')
+    return _finding(severity, f'module {folder} {version}: {title}', ' · '.join(parts),
+                    id=subject_id('PS-VULN-002', folder, ident),
+                    recommendation=(f'Update the module {folder} to {fixed[0]} or later.' if fixed else
+                                    f'Update the module {folder} to a release the advisory does not cover, from its '
+                                    'author, and check the advisory.'),
+                    extra={'link': link} if link else {})
+
+
 def _fop_text(record: dict) -> str:
     authors = ', '.join(record.get('authors') or []) or 'Friends of Presta'
     ident = record.get('cve') or record['file'].removesuffix('.md')
@@ -638,9 +665,13 @@ def _check_modules(base: str, home: Page, pages: dict, findings: list, checked: 
         if page is None:
             gaps.append(f'{folder}: config.xml {why}')
         elif page.status == 200:
-            version = prestashop_modules.config_version(page.text, folder)
+            version = None if page.truncated else prestashop_modules.config_version(page.text, folder)
             if version:
                 declared[folder] = version
+            elif page.truncated and prestashop_modules.looks_like_module_xml(page.text):
+                gaps.append(f'{folder}: config.xml cut at the body limit: not used')
+            elif prestashop_modules.looks_like_module_xml(page.text):
+                gaps.append(f'{folder}: config.xml is not one whole module file for this folder: not used')
     if not_asked:
         gaps.append(f'{len(not_asked)} module(s) not asked for config.xml (the limit of {MODULE_BUDGET} requests): '
                     + ', '.join(not_asked[:10]))
@@ -671,42 +702,37 @@ def _check_modules(base: str, home: Page, pages: dict, findings: list, checked: 
                  'source': 'config.xml' if version else (cm['source'] if cm else 'home page'),
                  'shipped': cm['shipped'] if cm else None, 'advisories': 0, 'possible': 0}
         if version:
+            # one advisory per CVE (or per id without one): OSV and Friends of Presta merged (review C2)
+            merged: dict[str, dict] = {}
             for adv in osv_list:
-                fixed = adv.get('fixed') or []
-                findings.append(_finding(
-                    adv.get('severity') or 'medium', f"module {folder} {version}: {adv.get('title') or adv['id']}",
-                    ' · '.join([f'version {version} declared by config.xml', adv.get('cve') or 'no CVE',
-                                f'fixed in {fixed[0]}' if fixed else 'no fixed release named for this version',
-                                'by version number, not tested on the shop']),
-                    id=subject_id('PS-VULN-002', folder, adv['id']),
-                    recommendation=(f'Update the module {folder} to {fixed[0]} or later.' if fixed
-                                    else 'No fixed release is named for this version: follow the advisory.'),
-                    extra={'link': adv['link']} if adv.get('link') else {}))
-                entry['advisories'] += 1
+                key = adv.get('cve') or f"osv:{adv['id']}"
+                merged.setdefault(key, {'osv': None, 'fop': None})['osv'] = adv
+            fop_compared = fop_ok
             for record in records:
                 hit = prestashop_modules.covers(record.get('ranges'), version)
                 if hit is None:
                     gaps.append(f"{folder} {version}: {record['link']}: the advisory's versions could not be "
                                 'compared, check by hand')
                     used['fop'] = True
+                    fop_compared = False
                 elif hit:
-                    authors = ', '.join(record.get('authors') or []) or 'Friends of Presta'
-                    findings.append(_finding(
-                        record.get('severity') or 'medium', f"module {folder} {version}: {record.get('title')}",
-                        ' · '.join([f'version {version} declared by config.xml', record.get('cve') or 'no CVE',
-                                    prestashop_modules.describe_ranges(record.get('ranges')),
-                                    f'by {authors} ({prestashop_modules.FOP_MARK})',
-                                    'by version number, not tested on the shop']),
-                        id=subject_id('PS-VULN-002', folder, record.get('cve') or record['file'].removesuffix('.md')),
-                        recommendation=f"Update the module {folder} to a release the advisory does not cover, "
-                                       'from its author, and check the advisory.',
-                        extra={'link': record['link']}))
-                    entry['advisories'] += 1
+                    key = record.get('cve') or f"fop:{record['file']}"
+                    merged.setdefault(key, {'osv': None, 'fop': None})['fop'] = record
                     used['fop'] = True
-            if cm and not osv_ok:
-                gaps.append(f'{folder} {version}: OSV.dev gave no answer')
-            elif not entry['advisories'] and fop_ok:
-                clean.append(f'{folder} {version}')
+            for pair in merged.values():
+                findings.append(_module_finding(folder, version, pair['osv'], pair['fop']))
+                entry['advisories'] += 1
+            # a clean statement only for what was compared (review C1)
+            if cm is None:
+                osv_state = 'OSV.dev not asked (its Packagist name is not known)'
+            elif not osv_ok or cm['package'] not in osv.get('matches', {}):
+                osv_state = None
+                gaps.append(f"{folder} {version}: OSV.dev gave no answer for {cm['package']}")
+            else:
+                osv_state = 'OSV.dev'
+            if not entry['advisories'] and fop_compared and osv_state:
+                clean.append(f'{folder} {version}: none known in Friends of Presta' +
+                             ('; none known in OSV.dev' if osv_state == 'OSV.dev' else f'; {osv_state}'))
         else:
             notes = [f"{adv['id']} (OSV.dev, for the shipped {cm['shipped']})" for adv in osv_list]
             for record in records:
@@ -747,9 +773,8 @@ def _check_modules(base: str, home: Page, pages: dict, findings: list, checked: 
     if module_findings:
         checked.append({'item': 'module_vulns', 'status': 'problem',
                         'detail': f'{module_findings} known for declared versions (by version number)'})
-    elif clean:
-        checked.append({'item': 'module_vulns', 'status': 'ok',
-                        'detail': 'none known for the declared versions of ' + ', '.join(clean[:10])})
+    if clean:
+        checked.append({'item': 'module_vulns', 'status': 'ok', 'detail': '; '.join(clean[:10])})
     checked.extend(possible)
     if gaps:
         checked.append({'item': 'module_gaps', 'status': 'not_checked', 'detail': '; '.join(gaps)})
@@ -760,7 +785,8 @@ def _check_modules(base: str, home: Page, pages: dict, findings: list, checked: 
                             'detail': (osv or {}).get('error') or 'OSV.dev was not asked'})
         else:
             hits, vulnerable = 0, 0
-            for lib in libraries:
+            answered = [lib for lib in libraries if lib['name'] in osv.get('matches', {})]
+            for lib in answered:
                 advs = osv['matches'].get(lib['name']) or []
                 vulnerable += bool(advs)
                 for adv in advs:
@@ -777,17 +803,20 @@ def _check_modules(base: str, home: Page, pages: dict, findings: list, checked: 
                                         'so usually by updating PrestaShop.' if fixed
                                         else 'No fixed release is named for this version: follow the advisory.'),
                         extra={'link': adv['link']} if adv.get('link') else {}))
-            names_set = {lib['name'] for lib in libraries}
-            unanswered = [n for n in osv.get('unanswered') or [] if n in names_set]
+            unanswered = [lib['name'] for lib in libraries if lib not in answered]
             if unanswered:
                 lib_gaps.append('no answer from OSV.dev for: ' + ', '.join(unanswered[:20]))
+            scope = (f'{len(answered)} of {len(libraries)} libraries' if unanswered
+                     else f'{len(libraries)} libraries')
             if hits:
                 checked.append({'item': 'libraries', 'status': 'problem',
-                                'detail': f'{hits} known in {vulnerable} of {len(libraries)} libraries ({label[source]}), '
-                                          'OSV.dev'})
-            else:
+                                'detail': f'{hits} known in {vulnerable} of {scope} ({label[source]}), OSV.dev'})
+            elif answered:
                 checked.append({'item': 'libraries', 'status': 'ok',
-                                'detail': f'none known in OSV.dev for {len(libraries)} libraries ({label[source]})'})
+                                'detail': f'none known in OSV.dev for {scope} ({label[source]})'})
+            else:
+                checked.append({'item': 'libraries', 'status': 'not_checked',
+                                'detail': 'OSV.dev gave no answer for any library'})
     if lib_gaps:
         checked.append({'item': 'library_gaps', 'status': 'not_checked', 'detail': '; '.join(lib_gaps)})
     return view, used

@@ -383,7 +383,8 @@ def _pax_tar(comment_size):
 
 def test_extension_headers_count_in_the_decompressed_limit(monkeypatch):
     # C4: a PAX record is read by tarfile before the member it describes; it is charged all the same
-    monkeypatch.setattr(pm, 'MAX_DECOMPRESSED', 8192)
+    # tarfile pads an archive to 10 KB records: the limit sits above that, the big header beyond it
+    monkeypatch.setattr(pm, 'MAX_DECOMPRESSED', 12 * 1024)
     assert len(pm.parse_archive(_pax_tar(100))) == 1                # control: a small extension header
     with pytest.raises(pm.Refused):
         pm.parse_archive(_pax_tar(16 * 1024))

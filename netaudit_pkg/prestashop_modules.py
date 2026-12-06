@@ -24,6 +24,7 @@ A failed or implausible copy is "not checked", never "none known".
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import os
@@ -31,6 +32,7 @@ import re
 import tarfile
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 import httpx
@@ -160,17 +162,28 @@ def module_folder(package: dict, *, installed: bool) -> tuple[str | None, bool]:
     return (candidate, False) if _FOLDER.fullmatch(candidate) else (None, False)
 
 
+def looks_like_module_xml(text: str) -> bool:
+    return '<module>' in (text or '')[:MAX_POST]
+
+
 def config_version(text: str, folder: str) -> str | None:
-    """The version a module's config.xml declares, when the file is
-    PrestaShop's module XML naming that same folder."""
-    head = (text or '')[:MAX_POST]
-    if '<module>' not in head:
+    """The version a module's config.xml declares, when the whole file -
+    at most MAX_POST, comments left out - is one PrestaShop module element
+    naming that same folder with one name and one version. A prefix, a
+    longer file or a second element gives nothing (review pass 1 C3)."""
+    if not text or len(text) > MAX_POST:
         return None
-    name = _XML_NAME.search(head)
-    version = _XML_VERSION.search(head)
-    if not name or name.group(1).lower() != folder or not version:
+    doc = re.sub(r'<!--.*?-->', '', text, flags=re.DOTALL)
+    if doc.count('<module>') != 1 or doc.count('</module>') != 1:
         return None
-    value = version.group(1)
+    body = re.search(r'<module>(.*)</module>', doc, re.DOTALL)
+    if not body:
+        return None
+    names = _XML_NAME.findall(body.group(1))
+    versions = _XML_VERSION.findall(body.group(1))
+    if len(names) != 1 or len(versions) != 1 or names[0].lower() != folder:
+        return None
+    value = versions[0]
     return value.removeprefix('v') if _VERSION.fullmatch(value) else None
 
 
@@ -262,25 +275,57 @@ def parse_post(filename: str, text: str) -> dict | None:
             'authors': authors[:10], 'link': FOP_BLOB.format(file=filename)}
 
 
+def _count_headers(raw: bytes, start: float) -> None:
+    """Every 512-byte tar header of the decompressed stream, extension
+    headers (PAX, GNU long names) included, against MAX_HEADERS; tarfile
+    reads those before the member they describe (review pass 1 C4)."""
+    pos, count = 0, 0
+    while pos + 512 <= len(raw):
+        block = raw[pos:pos + 512]
+        if block == bytes(512):
+            return
+        count += 1
+        if count > MAX_HEADERS:
+            raise Refused(f'more than {MAX_HEADERS} tar headers in the archive')
+        if _clock() - start > MAX_SECONDS:
+            raise Refused(f'reading the archive took more than {MAX_SECONDS} s')
+        field = block[124:136]
+        if field[0] & 0x80:
+            size = int.from_bytes(field[1:], 'big')
+        else:
+            digits = field.replace(b'\0', b' ').strip().decode('ascii', errors='replace')
+            try:
+                size = int(digits, 8) if digits else 0
+            except ValueError as e:
+                raise Refused('a tar header could not be read') from e
+        pos += 512 + (size + 511) // 512 * 512
+
+
 def parse_archive(data: bytes) -> list[dict]:
     """The posts of the Friends of Presta repository archive, read in memory
-    within the limits; Refused when a limit is reached or nothing is read."""
+    within the limits; Refused when a limit is reached or nothing is read.
+    The gzip stream is decompressed with its byte limit before tarfile
+    reads anything, so extension records are charged too (review C4)."""
     if len(data) > MAX_COMPRESSED:
         raise Refused(f'the archive is larger than {MAX_COMPRESSED // (1024 * 1024)} MB')
     start = _clock()
-    records, headers, total, posts = [], 0, 0, 0
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tar:
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+            raw = stream.read(MAX_DECOMPRESSED + 1)
+    except (OSError, EOFError, zlib.error) as e:
+        raise Refused('the archive could not be read') from e
+    if len(raw) > MAX_DECOMPRESSED:
+        raise Refused(f'more than {MAX_DECOMPRESSED // (1024 * 1024)} MB in the archive')
+    if _clock() - start > MAX_SECONDS:
+        raise Refused(f'reading the archive took more than {MAX_SECONDS} s')
+    _count_headers(raw, start)
+    records, posts = [], 0
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as tar:
             while True:
                 member = tar.next()
                 if member is None:
                     break
-                headers += 1
-                total += member.size + 512
-                if headers > MAX_HEADERS:
-                    raise Refused(f'more than {MAX_HEADERS} entries in the archive')
-                if total > MAX_DECOMPRESSED:
-                    raise Refused(f'more than {MAX_DECOMPRESSED // (1024 * 1024)} MB in the archive')
                 if _clock() - start > MAX_SECONDS:
                     raise Refused(f'reading the archive took more than {MAX_SECONDS} s')
                 parts = member.name.split('/')
