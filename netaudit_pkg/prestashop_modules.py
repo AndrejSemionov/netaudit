@@ -34,6 +34,9 @@ import tempfile
 import time
 import zlib
 from pathlib import Path
+from xml.etree import (
+    ElementTree,  # nosec B405 - bounded text without a DTD, see config_version
+)
 
 import httpx
 
@@ -50,6 +53,7 @@ MAX_POST = 64 * 1024
 MAX_POSTS = 2000
 MAX_SECONDS = 20
 MAX_PAGE_MODULES = 40
+MAX_EXTENSION_CHAIN = 8       # PAX / GNU headers in a row before a member (review pass 2 C4)
 MAX_AGE = prestashop_data.MAX_AGE
 STALE_MAX = prestashop_data.STALE_MAX
 RETRY_AFTER = prestashop_data.RETRY_AFTER
@@ -69,8 +73,6 @@ _ASSET = re.compile(r'/modules/([A-Za-z0-9_]{1,64})/')
 _FRONT = re.compile(r'(?:/module/|[?&](?:amp;)?module=)([A-Za-z0-9_]{1,64})(?![A-Za-z0-9_])')
 _INSTALL_PATH = re.compile(r'\.\./\.\./modules/([a-z0-9_]{1,64})/?')
 _INSTALLER_NAME = re.compile(r'[A-Za-z0-9_.-]{1,64}')
-_XML_NAME = re.compile(r'<name>\s*(?:<!\[CDATA\[)?\s*([A-Za-z0-9_]{1,64})\s*(?:\]\]>)?\s*</name>')
-_XML_VERSION = re.compile(r'<version>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]{1,40})\s*(?:\]\]>)?\s*</version>')
 _VERSION = re.compile(r'v?(\d+(?:\.\d+)*)(?:[-+][0-9A-Za-z.]{1,30})?')
 _NUMERIC = re.compile(r'v?(\d+(?:\.\d+)*)')
 _V = r'\d+(?:\.\d+)*'
@@ -167,23 +169,26 @@ def looks_like_module_xml(text: str) -> bool:
 
 
 def config_version(text: str, folder: str) -> str | None:
-    """The version a module's config.xml declares, when the whole file -
-    at most MAX_POST, comments left out - is one PrestaShop module element
-    naming that same folder with one name and one version. A prefix, a
-    longer file or a second element gives nothing (review pass 1 C3)."""
-    if not text or len(text) > MAX_POST:
+    """The version a module's config.xml declares: the whole file, at most
+    MAX_POST, parsed as XML, whose root is <module> with exactly one direct
+    <name> - this folder - and one direct <version> of plain text. A DOCTYPE
+    or ENTITY is refused before parsing, so no entity is ever expanded or
+    fetched; a prefix, another root, a broken document or a tag that is
+    only text of another field gives nothing (review pass 1-2, C3)."""
+    if not text or len(text) > MAX_POST or re.search(r'<!(?:DOCTYPE|ENTITY)', text, re.IGNORECASE):
         return None
-    doc = re.sub(r'<!--.*?-->', '', text, flags=re.DOTALL)
-    if doc.count('<module>') != 1 or doc.count('</module>') != 1:
+    try:
+        root = ElementTree.fromstring(text)  # nosec B314 - at most 64 KB, no DTD (refused above): no entity at all
+    except ElementTree.ParseError:
         return None
-    body = re.search(r'<module>(.*)</module>', doc, re.DOTALL)
-    if not body:
+    if root.tag != 'module':
         return None
-    names = _XML_NAME.findall(body.group(1))
-    versions = _XML_VERSION.findall(body.group(1))
-    if len(names) != 1 or len(versions) != 1 or names[0].lower() != folder:
+    names, versions = root.findall('name'), root.findall('version')
+    if len(names) != 1 or len(versions) != 1 or len(names[0]) or len(versions[0]):
         return None
-    value = versions[0]
+    if (names[0].text or '').strip().lower() != folder:
+        return None
+    value = (versions[0].text or '').strip()
     return value.removeprefix('v') if _VERSION.fullmatch(value) else None
 
 
@@ -279,7 +284,7 @@ def _count_headers(raw: bytes, start: float) -> None:
     """Every 512-byte tar header of the decompressed stream, extension
     headers (PAX, GNU long names) included, against MAX_HEADERS; tarfile
     reads those before the member they describe (review pass 1 C4)."""
-    pos, count = 0, 0
+    pos, count, chain = 0, 0, 0
     while pos + 512 <= len(raw):
         block = raw[pos:pos + 512]
         if block == bytes(512):
@@ -287,6 +292,10 @@ def _count_headers(raw: bytes, start: float) -> None:
         count += 1
         if count > MAX_HEADERS:
             raise Refused(f'more than {MAX_HEADERS} tar headers in the archive')
+        # tarfile reads a run of extension headers recursively (review pass 2 C4)
+        chain = chain + 1 if block[156:157] in (b'x', b'g', b'L', b'K', b'X') else 0
+        if chain > MAX_EXTENSION_CHAIN:
+            raise Refused(f'more than {MAX_EXTENSION_CHAIN} extension headers in a row in the archive')
         if _clock() - start > MAX_SECONDS:
             raise Refused(f'reading the archive took more than {MAX_SECONDS} s')
         field = block[124:136]
@@ -342,7 +351,7 @@ def parse_archive(data: bytes) -> list[dict]:
                 record = parse_post(parts[2], handle.read(MAX_POST + 1).decode('utf-8', errors='replace'))
                 if record:
                     records.append(record)
-    except (tarfile.TarError, OSError, EOFError) as e:
+    except (tarfile.TarError, OSError, EOFError, RecursionError) as e:
         raise Refused('the archive could not be read') from e
     if not records:
         raise Refused('no advisory in the archive')
