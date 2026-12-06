@@ -84,3 +84,28 @@ def test_the_check_reads_in_russian():
     from tests.test_i18n_checks_ru import _entry
     entry = _entry('prestashop_external')
     assert entry and "label: { ru: 'Проверка PrestaShop (без доступа)' }" in entry
+
+
+# --- PR 2: modules and libraries (research §9.7) ------------------------------------------------
+
+PR2_ITEMS = ('modules', 'module_vulns', 'module_gaps', 'libraries', 'library_gaps')
+
+
+def test_module_and_library_items_in_both_languages():
+    for lang in ('ru', 'en'):
+        block = _lang_block(lang)
+        keys = [f'ps.item.{i}' for i in PR2_ITEMS]
+        keys += ['ps.modules', 'ps.col.module', 'ps.col.version', 'ps.col.source', 'ps.col.advisories',
+                 'ps.modules_note']
+        for key in keys:
+            assert f"'{key}':" in block, (lang, key)
+
+
+def test_the_view_has_a_modules_table_from_the_escaped_copy():
+    functions = _functions(_script())
+    view = functions['prestaShopHtml']
+    for part in ('r.modules', 'm.folder', 'm.version', 'm.source', 'm.advisories'):
+        assert part in view, part
+    # the table is built inside prestaShopHtml, which renderPrestaShop feeds with escDeep(r)
+    assert re.search(r'^\s*r = escDeep\(r\);\s*return prestaShopHtml\(r\);',
+                     functions['renderPrestaShop'].split('{', 1)[1], re.MULTILINE)

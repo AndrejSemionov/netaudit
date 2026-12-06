@@ -20,7 +20,7 @@ import httpx
 import pytest
 
 import netaudit_pkg.checks  # noqa: F401 - registers every check
-from netaudit_pkg import prestashop_data, webprobe
+from netaudit_pkg import laravel_data, prestashop_data, prestashop_modules, webprobe
 from netaudit_pkg.checks import prestashop
 from netaudit_pkg.findings import subject_id
 from netaudit_pkg.registry import registry
@@ -30,7 +30,7 @@ BASE = f'https://{HOST}/'
 HOME_HEADERS = {'Strict-Transport-Security': 'max-age=31536000', 'X-Content-Type-Options': 'nosniff',
                 'X-Frame-Options': 'SAMEORIGIN'}
 HOME = ('<html><head><title>Shop</title><script>var prestashop = {"currency":{"iso_code":"EUR"}};</script>'
-        '</head><body><a href="/modules/ps_shoppingcart/">cart</a></body></html>')
+        '</head><body><a href="/cart">cart</a></body></html>')
 PLAIN_HOME = '<html><head><title>Shop</title></head><body>hello</body></html>'
 TODAY = date(2026, 11, 30)
 VERSIONS = ('1.6.1.24', '1.7.8.11', '8.1.7', '8.2.8', '8.2.9', '9.2.0', '9.2.1')
@@ -77,10 +77,15 @@ class _Calls(list):
     def __init__(self):
         super().__init__()
         self.core = []
+        self.osv = []         # the packages each OSV batch asked about (PR 2)
+        self.fop = 0
+
+
+NO_FOP = {'status': 'ok', 'error': None, 'age_days': 0, 'records': []}
 
 
 def _site(monkeypatch, pages, *, cookies=None, home=HOME, home_status=200, home_headers=None, cert_days=90,
-          core=None, versions=VERSIONS):
+          core=None, versions=VERSIONS, fop=None, osv=None):
     """pages: url -> (status, headers, text[, cookies]) | Exception. Unlisted
     URLs answer 404; http://shop.test/ redirects to https. Redirects are
     followed like webprobe.fetch: each redirect's cookies are kept in
@@ -130,6 +135,24 @@ def _site(monkeypatch, pages, *, cookies=None, home=HOME, home_status=200, home_
     data = dict(NO_DATA, **(core or {}))
     monkeypatch.setattr(prestashop_data, 'core', lambda version, now=None: requested.core.append(version) or data)
     monkeypatch.setattr(prestashop_data, 'candidate_versions', lambda now=None: list(versions))
+    # PR 2: Friends of Presta and OSV are faked; osv maps 'name@version' -> advisories
+    fop_data = fop or NO_FOP
+
+    def fop_load(now=None):
+        requested.fop += 1
+        return fop_data
+
+    def vulnerabilities(packages):
+        requested.osv.append([(p['name'], p['version']) for p in packages])
+        if osv == 'error':
+            return {'status': 'error', 'matches': {}, 'unanswered': [p['name'] for p in packages], 'checked': 0,
+                    'error': 'OSV.dev gave no answer to read'}
+        table = osv or {}
+        matches = {p['name']: list(table.get(f"{p['name']}@{p['version']}", [])) for p in packages}
+        return {'status': 'ok', 'matches': matches, 'unanswered': [], 'error': None, 'checked': len(matches)}
+
+    monkeypatch.setattr(prestashop_modules, 'fop_load', fop_load)
+    monkeypatch.setattr(laravel_data, 'vulnerabilities', vulnerabilities)
     return requested
 
 
@@ -678,3 +701,210 @@ def test_an_exact_semicolon_address_read_is_reused_and_a_different_one_is_not(mo
     assert [c['status'] for c in _items(result, 'project_files')] == ['ok']     # a hop read on the way
     assert [c['status'] for c in _items(result, 'changelog')] == ['not_checked']
     assert BASE + ';lang=fr' not in requested
+
+
+# --- PR 2: modules and libraries (research §9, design AGREED pass 3 / 3) -------------------------
+
+from tests.test_prestashop_modules import CONFIG_XML, post
+
+FBC = 'facebookconversiontrackingplus'
+MODULE_HOME = HOME.replace('</body>', f'<script src="/modules/{FBC}/views/js/pixel.js"></script>'
+                                      '<script src="/modules/nrtmegamenu/views/js/menu.js"></script></body>')
+INSTALLED_JSON = json.dumps({'packages': [
+    {'name': 'prestashop/blockwishlist', 'version': '2.1.0', 'type': 'prestashop-module',
+     'install-path': '../../modules/blockwishlist'},
+    {'name': 'prestashop/decimal', 'version': '1.5.0', 'type': 'library', 'install-path': '../prestashop/decimal'},
+    {'name': 'prestashop/classic', 'version': '2.1.3', 'type': 'prestashop-theme',
+     'install-path': '../../themes/classic'},
+    {'name': 'twig/twig', 'version': '1.43.1', 'type': 'library', 'install-path': '../twig/twig',
+     'extra': {'secret': CANARY}},
+    {'name': 'vendor/example', 'version': '1.0.0', 'type': 'prestashop-module',
+     'install-path': '../../custom-modules/example'},
+]})
+
+
+def _osv_adv(gid, severity='high', fixed=('9.9.9',), title='an OSV advisory'):
+    return {'id': gid, 'title': title, 'severity': severity, 'cve': None, 'fixed': list(fixed),
+            'link': f'https://osv.dev/vulnerability/{gid}', 'error': None}
+
+
+def _fop(*posts):
+    return {'status': 'ok', 'error': None, 'age_days': 0,
+            'records': [prestashop_modules.parse_post(f'2023-10-31-p{i}.md', text) for i, text in enumerate(posts)]}
+
+
+def _items(result, item):
+    return [c for c in result['checked'] if c['item'] == item]
+
+
+def _module(result, folder):
+    return next(m for m in result['modules'] if m['folder'] == folder)
+
+
+def test_a_module_with_its_config_xml_is_judged_by_friends_of_presta(monkeypatch):
+    pages = {BASE + f'modules/{FBC}/config.xml': (200, {}, CONFIG_XML)}
+    _site(monkeypatch, pages, home=MODULE_HOME, cookies=[ps_cookie('9.2.1')], fop=_fop(post()))
+    result = run()
+    fid = next(i for i in _ids(result) if i.startswith(f'PS-VULN-002:{FBC}:'))
+    finding = _by_id(result, fid)
+    assert finding['severity'] == 'high'
+    assert '2.4.8' in finding['title'] + finding['detail'] and 'config.xml' in finding['detail']
+    for author in ('TouchWeb.fr', '202 ecommerce.com', 'Friends-Of-Presta.org'):
+        assert author in finding['detail']
+    assert 'CC BY-SA 4.0' in finding['detail']
+    assert finding['link'].startswith('https://github.com/friends-of-presta/security-advisories/blob/main/_posts/')
+    assert _module(result, FBC)['version'] == '2.4.8' and _module(result, FBC)['source'] == 'config.xml'
+    assert any(n['name'] == 'Friends of Presta' for n in result['vuln_data']['notices'])
+    assert CANARY not in json.dumps(result)
+
+
+def test_a_module_seen_without_a_version_is_possibly_affected_and_a_gap(monkeypatch):
+    requested = _site(monkeypatch, {}, home=MODULE_HOME, cookies=[ps_cookie('9.2.1')], fop=_fop(post()))
+    result = run()
+    assert not any(i.startswith('PS-VULN-002') for i in _ids(result))
+    possible = [c for c in _items(result, 'module_vulns') if c['status'] == 'not_checked']
+    assert possible and FBC in possible[0]['detail'] and 'TouchWeb.fr' in possible[0]['detail']
+    gaps = ' '.join(c['detail'] for c in _items(result, 'module_gaps'))
+    assert 'version unknown' in gaps
+    assert all(FBC not in [name for name, _ in batch] for batch in requested.osv)   # OSV is not asked without a version
+    assert result['score']['complete'] is False
+    assert any(n['name'] == 'Friends of Presta' for n in result['vuln_data']['notices'])
+
+
+def test_public_installed_json_libraries_are_known_and_modules_are_snapshots(monkeypatch):
+    pages = {BASE + 'vendor/composer/installed.json': (200, {}, INSTALLED_JSON)}
+    osv = {'twig/twig@1.43.1': [_osv_adv('GHSA-twig-0001', 'critical', ('3.26.0',))],
+           'prestashop/blockwishlist@2.1.0': [_osv_adv('GHSA-2jx3-5j9v-prpp', 'high', ('2.1.1',))]}
+    requested = _site(monkeypatch, pages, cookies=[ps_cookie('9.2.1')], osv=osv)
+    result = run()
+    ids = _ids(result)
+    assert 'PS-LIB-001:twig%2Ftwig:GHSA-twig-0001' in ids
+    # the shipped snapshot is not the installed version: no finding, a possibly-affected item and a gap
+    assert not any(i.startswith('PS-VULN-002') for i in ids)
+    possible = ' '.join(c['detail'] for c in _items(result, 'module_vulns') if c['status'] == 'not_checked')
+    assert 'blockwishlist' in possible and '2.1.0' in possible
+    gaps = ' '.join(c['detail'] for c in _items(result, 'module_gaps'))
+    assert 'current version unknown' in gaps and 'folder not known' in gaps      # vendor/example
+    # the theme and the plain library are libraries; a package is one thing only
+    asked = {name for batch in requested.osv for name, _ in batch}
+    assert {'prestashop/decimal', 'prestashop/classic', 'twig/twig', 'prestashop/blockwishlist'} <= asked
+    assert not any(i.startswith('PS-LIB-001:prestashop%2Fblockwishlist') for i in ids)
+    assert CANARY not in json.dumps(result)
+    assert _module(result, 'blockwishlist')['source'] == 'shipped (installed.json)'
+
+
+def test_an_empty_osv_answer_for_a_snapshot_keeps_the_gap(monkeypatch):
+    # review pass 2: shipped 1.0, real 2.1 with an advisory in [2.0, 2.2): OSV for 1.0 says nothing
+    installed = json.dumps({'packages': [{'name': 'prestashop/ps_facetedsearch', 'version': '1.0.0',
+                                          'type': 'prestashop-module',
+                                          'install-path': '../../modules/ps_facetedsearch'}]})
+    _site(monkeypatch, {BASE + 'vendor/composer/installed.json': (200, {}, installed)}, cookies=[ps_cookie('9.2.1')])
+    result = run()
+    gaps = ' '.join(c['detail'] for c in _items(result, 'module_gaps'))
+    assert 'current version unknown' in gaps
+    assert not any('none known' in c['detail'] and 'ps_facetedsearch' in c['detail'] for c in result['checked'])
+
+
+def test_a_hidden_downgrade_never_reads_clean(monkeypatch):
+    # review pass 2: shipped 2.4.9, real 2.4.8 unseen, advisory <= 2.4.8
+    installed = json.dumps({'packages': [{'name': 'acme/' + FBC, 'version': '2.4.9', 'type': 'prestashop-module',
+                                          'install-path': f'../../modules/{FBC}'}]})
+    _site(monkeypatch, {BASE + 'vendor/composer/installed.json': (200, {}, installed)}, cookies=[ps_cookie('9.2.1')],
+          fop=_fop(post()))
+    result = run()
+    assert not any(i.startswith('PS-VULN-002') for i in _ids(result))
+    assert 'current version unknown' in ' '.join(c['detail'] for c in _items(result, 'module_gaps'))
+    assert result['score']['complete'] is False
+
+
+def test_a_declared_version_of_a_composer_module_asks_osv_with_it(monkeypatch):
+    config = CONFIG_XML.replace(FBC, 'blockwishlist').replace('2.4.8', '2.1.0')
+    pages = {BASE + 'vendor/composer/installed.json': (200, {}, INSTALLED_JSON),
+             BASE + 'modules/blockwishlist/config.xml': (200, {}, config)}
+    osv = {'prestashop/blockwishlist@2.1.0': [_osv_adv('GHSA-2jx3-5j9v-prpp', 'high', ('2.1.1',))]}
+    requested = _site(monkeypatch, pages, cookies=[ps_cookie('9.2.1')], osv=osv)
+    result = run()
+    assert 'PS-VULN-002:blockwishlist:GHSA-2jx3-5j9v-prpp' in _ids(result)
+    assert BASE + 'modules/blockwishlist/config.xml' in requested
+    assert _module(result, 'blockwishlist')['source'] == 'config.xml'
+
+
+def test_a_module_folder_not_known_is_not_probed_nor_joined(monkeypatch):
+    requested = _site(monkeypatch, {BASE + 'vendor/composer/installed.json': (200, {}, INSTALLED_JSON)},
+                      cookies=[ps_cookie('9.2.1')], fop=_fop(post(module='example')))
+    result = run()
+    assert not any('custom-modules' in u or u.endswith('modules/example/config.xml') for u in requested)
+    assert not any('example' in c['detail'] and c['status'] == 'not_checked' and c['item'] == 'module_vulns'
+                   for c in result['checked'])
+
+
+def test_config_xml_has_a_budget_of_twenty_attempts(monkeypatch):
+    home = HOME.replace('</body>', ''.join(f'<script src="/modules/mod{i}/a.js"></script>' for i in range(25))
+                        + '</body>')
+    pages = {BASE + 'modules/mod0/config.xml': httpx.ConnectError('timeout'),
+             BASE + 'modules/mod1/config.xml': (503, {}, 'busy'),
+             BASE + 'modules/mod2/config.xml': (302, {'Location': '/modules/mod2/config.xml'}, '')}
+    requested = _site(monkeypatch, pages, home=home, cookies=[ps_cookie('9.2.1')])
+    result = run()
+    probes = [u for u in requested if u.endswith('/config.xml')]
+    assert len(probes) == 20
+    assert all(probes.count(u) == 1 for u in probes)          # no retry, no redirect followed
+    gaps = ' '.join(c['detail'] for c in _items(result, 'module_gaps'))
+    assert 'mod20' in gaps or '5 module' in gaps
+    assert result['score']['complete'] is False
+
+
+def test_a_failed_friends_of_presta_copy_is_never_none_known(monkeypatch):
+    pages = {BASE + f'modules/{FBC}/config.xml': (200, {}, CONFIG_XML)}
+    fop = {'status': 'error', 'error': 'no usable copy of the Friends of Presta advisories', 'age_days': None,
+           'records': []}
+    _site(monkeypatch, pages, home=MODULE_HOME, cookies=[ps_cookie('9.2.1')], fop=fop)
+    result = run()
+    gaps = ' '.join(c['detail'] for c in _items(result, 'module_gaps'))
+    assert 'Friends of Presta' in gaps
+    assert not any(c['status'] == 'ok' and 'none known' in c['detail'] and FBC in c['detail']
+                   for c in result['checked'])
+
+
+def test_osv_down_leaves_libraries_not_checked(monkeypatch):
+    _site(monkeypatch, {BASE + 'vendor/composer/installed.json': (200, {}, INSTALLED_JSON)},
+          cookies=[ps_cookie('9.2.1')], osv='error')
+    result = run()
+    assert [c['status'] for c in _items(result, 'libraries')] == ['not_checked']
+
+
+def test_libraries_none_known_is_said_with_osv(monkeypatch):
+    _site(monkeypatch, {BASE + 'vendor/composer/installed.json': (200, {}, INSTALLED_JSON)},
+          cookies=[ps_cookie('9.2.1')])
+    libs = _items(run(), 'libraries')
+    assert [c['status'] for c in libs] == ['ok'] and 'OSV.dev' in libs[0]['detail']
+
+
+def test_no_module_visible_and_no_composer_file_is_not_checked(monkeypatch):
+    _site(monkeypatch, {}, cookies=[ps_cookie('9.2.1')])
+    result = run()
+    assert [c['status'] for c in _items(result, 'modules')] == ['not_checked']
+    assert result['modules'] == []
+
+
+def test_a_cut_home_page_is_a_module_gap(monkeypatch):
+    big = MODULE_HOME.replace('</body>', 'x' * (webprobe.MAX_BODY + 10) + '</body>')
+    _site(monkeypatch, {}, home=big, cookies=[ps_cookie('9.2.1')])
+    gaps = ' '.join(c['detail'] for c in _items(run(), 'module_gaps'))
+    assert 'home page' in gaps and 'read in part' in gaps
+
+
+def test_composer_files_are_read_up_to_four_megabytes(monkeypatch):
+    requested = _site(monkeypatch, {}, cookies=[ps_cookie('9.2.1')])
+    limits = {}
+    real = prestashop._fetch
+
+    def spy(url, follow=True, max_body=None):
+        limits[url] = max_body
+        return real(url, follow, max_body)
+
+    monkeypatch.setattr(prestashop, '_fetch', spy)
+    run()
+    assert limits[BASE + 'vendor/composer/installed.json'] == 4 * 1024 * 1024
+    assert limits[BASE + 'composer.lock'] == 4 * 1024 * 1024
+    assert requested is not None
