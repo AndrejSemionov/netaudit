@@ -1028,3 +1028,13 @@ def test_a_version_inside_a_description_is_no_version(monkeypatch):
     assert not any(i.startswith('PS-VULN-002') for i in _ids(result))
     assert _module(result, 'example')['version'] is None
     assert 'config.xml' in ' '.join(c['detail'] for c in _items(result, 'module_gaps'))
+
+
+def test_an_overlong_config_version_is_a_gap_not_an_exception(monkeypatch):
+    # PR 2 pass 4, C3 B: a Friends of Presta record makes the check compare the version
+    config = '<module><name>example</name><version>' + '1' * 5000 + '</version></module>'
+    _site(monkeypatch, {BASE + 'modules/example/config.xml': (200, {}, config)}, home=EX_HOME,
+          cookies=[ps_cookie('9.2.1')], fop=_fop(post(module='example', impacted='<= 1.0.0')))
+    result = run()
+    assert _module(result, 'example')['version'] is None
+    assert 'config.xml' in ' '.join(c['detail'] for c in _items(result, 'module_gaps'))

@@ -453,3 +453,36 @@ def test_a_refused_chain_keeps_the_old_copy(archive, monkeypatch):
     monkeypatch.setattr(pm, '_get_archive', lambda url: (200, _pax_chain(400)))
     data = pm.fop_load(now=NOW + 2 * 86400)
     assert data['status'] == 'stale' and data['records']
+
+
+# --- PR 2 pass 4 (USER «Разрешить pass 4»): C3 A and B --------------------------------------------
+
+UTF16_DOC = ('<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE module [<!ENTITY v "1.0.0">]>'
+             '<module><name>example</name><version>&v;</version></module>')
+
+
+@pytest.mark.parametrize('encoding', ['utf-16-le', 'utf-16-be'])
+def test_a_utf16_body_with_a_dtd_gives_no_version(encoding):
+    # C3 A: decoded by the real fetch, the text holds NULs that hid the DOCTYPE from the guard
+    import httpx
+
+    from netaudit_pkg import webprobe
+    body = UTF16_DOC.encode(encoding)
+    transport = httpx.MockTransport(lambda request: httpx.Response(
+        200, headers={'Content-Type': 'application/xml'}, content=body))
+    page = webprobe.fetch('https://shop.test/modules/example/config.xml', transport=transport)
+    assert '\x00' in page.text
+    assert pm.config_version(page.text, 'example') is None
+
+
+@pytest.mark.parametrize('value', ['1' * 5000, '1.' + '2' * 39], ids=['5000-digits', '41-characters'])
+def test_an_overlong_version_gives_nothing(value):
+    # C3 B: the 40-character limit of a version, lost when ElementTree came in
+    assert pm.config_version(f'<module><name>example</name><version>{value}</version></module>', 'example') is None
+
+
+def test_a_version_of_forty_characters_is_still_read():
+    value = '1.' + '2' * 38
+    assert len(value) == 40
+    assert pm.config_version(f'<module><name>example</name><version><![CDATA[{value}]]></version></module>',
+                             'example') == value
